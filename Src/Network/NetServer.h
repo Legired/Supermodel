@@ -123,15 +123,19 @@ public:
   [[nodiscard]] Registration RegisterDisconnectHandler(DisconnectHandler handler);
 
   /*
-   * Connect(host, port):
+   * Connect(host, port, cancel):
    *
    * Opens a connection to a different computer (or to this one). Waits until
    * the connection is open or fails. Start() must be called first.
    *
+   * A computer that does not answer (off, or the port is closed and its
+   * firewall says nothing) makes the system wait for some 20 seconds. If
+   * cancel is given and becomes true, Connect() returns at once.
+   *
    * Returns:
    *    The connection, or nullptr if it cannot open.
    */
-  std::shared_ptr<CTCPConnection> Connect(const std::string &host, uint16_t port);
+  std::shared_ptr<CTCPConnection> Connect(const std::string &host, uint16_t port, const std::atomic_bool *cancel = nullptr);
 
   uint16_t GetPort(void) const
   {

@@ -370,8 +370,14 @@ win): each name, its type, its meaning and the last value sent, such as the
 cabinet lamps the game lights and its drive board's command bytes.  The same
 list, without values, is under the Outputs settings in the Misc tab of the
 configuration window (Supermodel started without arguments).  Below, the network
-board's settings (Network, SimulateNet, PortIn, PortOut, AddressOut), from the
-next start.
+board's settings (Network, SimulateNet, PortIn, PortOut, AddressOut) and the
+automatic link (NetAuto), from the next start.
+
+With '-net-auto' (NetAuto = 1; Windows), the machines that start the same game on
+one local network find each other, without addresses or ports to set.  The first
+one waits '-net-auto-wait' milliseconds for the others.  Machines started later
+make another ring.  Machine 2 of 3 keeps its own NVRAM (the test menu's link
+settings) in <game>-link2-3.nv if that file exists, else in <game>-link2.nv.
 
 By default, Supermodel limits the frame rate to 60 frames per second.  This has
 no impact on performance except when the frame rate exceeds 60 FPS on fast
