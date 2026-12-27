@@ -370,8 +370,17 @@ win): each name, its type, its meaning and the last value sent, such as the
 cabinet lamps the game lights and its drive board's command bytes.  The same
 list, without values, is under the Outputs settings in the Misc tab of the
 configuration window (Supermodel started without arguments).  Below, the network
-board's settings (Network, SimulateNet, PortIn, PortOut, AddressOut), from the
-next start.
+board's settings (Network, SimulateNet, PortIn, PortOut, AddressOut) and the
+online scores (ScoreSync, ScoreServer, ScoreCabinet), from the next start.
+
+Online scores are optional and off by default: nothing is sent then.  With
+ScoreSync = 1 and the address of a score server in ScoreServer ("host:port"), or
+'-score-server=host:port', the server's best scores are in the game when it
+starts and the new ones are sent to it, so several machines share one table.
+Supermodel sends the game's whole backup RAM (scores and settings) over plain
+HTTP: use a server you trust, on your own network.  Without an answer the game
+runs with its own NVRAM.  Supermodel does not include a server; its protocol is
+described in Src/OSD/SDL/ScoreSync.h.  Windows only.
 
 By default, Supermodel limits the frame rate to 60 frames per second.  This has
 no impact on performance except when the frame rate exceeds 60 FPS on fast

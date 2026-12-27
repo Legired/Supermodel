@@ -482,6 +482,7 @@ xcopy /D /Y "$(ProjectDir)..\Assets\*" "$(TargetDir)Assets"</Command>
     <ClCompile Include="..\Src\Model3\DriveBoard\ServoProgramSim.cpp" />
     <ClCompile Include="..\Src\OSD\WriteDirectory.cpp" />
     <ClCompile Include="..\Src\OSD\SDL\Agent.cpp" />
+    <ClCompile Include="..\Src\OSD\SDL\ScoreSync.cpp" />
     <ClCompile Include="..\Src\OSD\SDL\TelemetryServer.cpp" />
     <ClCompile Include="..\Src\Telemetry\Model1Games.cpp" />
     <ClCompile Include="..\Src\Telemetry\Model2Games.cpp" />
@@ -715,6 +716,7 @@ xcopy /D /Y "$(ProjectDir)..\Assets\*" "$(TargetDir)Assets"</Command>
     <ClInclude Include="..\Src\Graphics\AspectRatio.h" />
     <ClInclude Include="..\Src\Model3\DriveBoard\ServoProgramSim.h" />
     <ClInclude Include="..\Src\OSD\SDL\Agent.h" />
+    <ClInclude Include="..\Src\OSD\SDL\ScoreSync.h" />
     <ClInclude Include="..\Src\OSD\SDL\TelemetryServer.h" />
     <ClInclude Include="..\Src\Telemetry\Telemetry.h" />
     <ClInclude Include="..\Src\OSD\SDL\GameMenu.h" />

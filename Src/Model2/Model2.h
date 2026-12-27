@@ -114,6 +114,7 @@ public:
   void SaveNVRAM(CBlockFile *NVRAM) override;
   void LoadNVRAM(CBlockFile *NVRAM) override;
   void ClearNVRAM(void) override;
+  uint8_t *GetBackupRAM(size_t *size) override { *size = m_backupRAM.size(); return m_backupRAM.data(); }
   void RunFrame(void) override;
   void RenderFrame(void) override;
   void Reset(void) override;

@@ -121,6 +121,7 @@
 #include "Crosshair.h"
 #include "Agent.h"
 #include "TelemetryServer.h"
+#include "ScoreSync.h"
 #include "OSD/ConfigFile.h"
 #include "Gui.h"
 #include "GameMenu.h"
@@ -1555,9 +1556,9 @@ static bool SaveMenuSettings(const std::string &game, bool forGame)
                            "NbSoundChannels", "PowerPCFrequency", "Transparency", "PortIn", "PortOut" })
     values.push_back(number(key));
   for (const char *key : { "FlipStereo", "EmulateSound", "EmulateDSB", "New3DEngine", "QuadRendering", "HighLevelGeometrizer",
-                           "MultiThreaded", "GPUMultiThreaded", "Network", "SimulateNet" })
+                           "MultiThreaded", "GPUMultiThreaded", "Network", "SimulateNet", "ScoreSync" })
     values.push_back(boolean(key));
-  for (const char *key : { "BalanceLeftRight", "BalanceFrontRear", "AddressOut", "DriveBoardDIP1", "DriveBoardDIP2" })
+  for (const char *key : { "BalanceLeftRight", "BalanceFrontRear", "AddressOut", "DriveBoardDIP1", "DriveBoardDIP2", "ScoreServer", "ScoreCabinet" })
     values.push_back(text(key));
   values.emplace_back("ForceFeedbackDevice", s_runtime_config["ForceFeedbackDevice"].ValueAsDefault<std::string>(""));
   values.push_back(number("ForceFeedbackGain"));
@@ -1784,6 +1785,11 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
   if (Result::OKAY != InitRenderers(Emu, superAA, Render2D, Render3D, upscaleMode, true))
     goto QuitError;
 
+  // The scores kept by a server, put in the backup RAM before the game reads it (ScoreSync.h)
+  if (s_runtime_config["ScoreSync"].ValueAs<bool>())
+    ScoreSync::Start(Emu, s_runtime_config["ScoreServer"].ValueAs<std::string>(), s_runtime_config["ScoreCabinet"].ValueAs<std::string>(),
+      s_runtime_config["ScoreTimeout"].ValueAs<unsigned>());
+
   // Reset emulator
   Emu->Reset();
 
@@ -1900,6 +1906,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
     {
       Emu->RunFrame();
       Telemetry::Service().OnFrame(++telemetryFrame);
+      ScoreSync::Frame(Emu);
     }
 
 #ifdef SUPERMODEL_DEBUGGER
@@ -2283,6 +2290,8 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
   }
 #endif // SUPERMODEL_DEBUGGER
 
+  ScoreSync::Stop(Emu);
+
   // Save NVRAM
   SaveNVRAM(Emu);
 
@@ -2300,6 +2309,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
 
   // Quit with an error
 QuitError:
+  ScoreSync::Stop(Emu);
   GameMenu::Shutdown();
   delete Render2D;
   delete Render3D;
@@ -2827,6 +2837,11 @@ Util::Config::Node DefaultConfig()
   config.Set("PortIn", unsigned(NetProtocol::DEFAULT_PORT), "Network");
   config.Set("PortOut", unsigned(1971), "Network");
   config.Set<std::string>("AddressOut", "127.0.0.1", "Network", "", "");
+  // Score tables kept by a server (ScoreSync.h), off unless asked for: ScoreServer is "host:port"
+  config.Set("ScoreSync", false, "Network");
+  config.Set<std::string>("ScoreServer", "", "Network", "", "");
+  config.Set<std::string>("ScoreCabinet", "", "Network", "", "");
+  config.Set("ScoreTimeout", unsigned(3000), "Network", unsigned(500), unsigned(30000));
 
 #ifdef SUPERMODEL_WIN32
   config.Set<std::string>("Outputs", "none", "Misc", "", "", { "none","win","net" });
@@ -3225,6 +3240,14 @@ static void Help(void)
          "                          [Default: %u]\n", defaultConfig["PortIn"].ValueAs<unsigned>());
   printf("  -port-out=<n>           TCP port of the next machine [Default: %u]\n", defaultConfig["PortOut"].ValueAs<unsigned>());
   printf("  -address-out=<addr>     Address of the next machine [Default: %s]\n", defaultConfig["AddressOut"].ValueAs<std::string>().c_str());
+  puts("  -score-sync             Keep the game's score tables with a score server (see\n"
+       "                          README.txt): its best scores are in the game at its\n"
+       "                          start, the new ones are sent to it");
+  puts("  -no-score-sync          No score server, nothing is sent [Default]");
+  puts("  -score-server=<h:port>  The score server; also turns -score-sync on");
+  puts("  -score-cabinet=<name>   This machine's name for the score server");
+  printf("  -score-timeout=<ms>     How long the start waits for the score server\n"
+         "                          [Default: %u]\n", defaultConfig["ScoreTimeout"].ValueAs<unsigned>());
   puts("");
   puts("Input Options:");
   puts("  -force-feedback         Enable force feedback (DirectInput, XInput)");
@@ -3424,6 +3447,8 @@ static ParsedCommandLine ParseCommandLine(int argc, char **argv)
     { "-port-in",               "PortIn"                  },
     { "-port-out",              "PortOut"                 },
     { "-address-out",           "AddressOut"              },
+    { "-score-cabinet",         "ScoreCabinet"            },
+    { "-score-timeout",         "ScoreTimeout"            },
     { "-log-output",            "LogOutput"               },
     { "-log-level",             "LogLevel"                },
     { "-write-dir",             "WriteDirectory"          }   // taken at start-up (ResolveWriteDirectory)
@@ -3475,6 +3500,8 @@ static ParsedCommandLine ParseCommandLine(int argc, char **argv)
     { "-white-flash",         { "NoWhiteFlash",     false } },
     { "-net",                 { "Network",          true } },
     { "-no-net",              { "Network",          false } },
+    { "-score-sync",          { "ScoreSync",        true } },
+    { "-no-score-sync",       { "ScoreSync",        false } },
     { "-simulate-netboard",   { "SimulateNet",      true } },
     { "-emulate-netboard",    { "SimulateNet",      false } },
     { "-no-force-feedback",   { "ForceFeedback",    false } },
@@ -3552,6 +3579,11 @@ static ParsedCommandLine ParseCommandLine(int argc, char **argv)
         cmd_line.game = arg.substr(6);
       else if (arg.find("--write-dir=") == 0)
         ;   // taken at start-up (ResolveWriteDirectory), as -write-dir
+      else if (arg.find("-score-server=") == 0)
+      {
+        cmd_line.config.Set("ScoreServer", arg.substr(arg.find('=') + 1));
+        cmd_line.config.Set("ScoreSync", true);
+      }
       else if (arg == "-borderless-fullscreen")
       {
         cmd_line.config.Set("FullScreen", true);
