@@ -716,11 +716,12 @@ listings): Virtua Racing and Virtua Formula (EPR-15111, in no MAME set: else
 simulated), Daytona USA (EPR-16488A), Sega Rally Championship (EPR-17891), Indy
 500, Sega Touring Car Championship, Over Rev and Super GT 24h (EPR-18261, the
 same board as Le Mans 24's on Model 3; MAME's sets have it for stcc only).  The
-Daytona USA and Sega Rally boards calibrate at power-up by driving the wheel
-one way then the other (8 to 85 seconds): a force feedback wheel that cannot
-move then (held, or not playing the effects) makes the board give up, and no
-force comes until the game is reset.  Virtua Racing's board is set (DIP switch
-4 ON) not to calibrate.  Virtua Racing sends its board nothing with CABINET TYPE
+Daytona USA, Sega Rally and Virtua Racing boards are set (DIP switch 4 ON) not
+to measure the cabinet's centring spring at power-up, which a PC wheel does not
+have: the force is there from the start.  With switch 1-4 OFF (DriveBoardDIP1),
+the Daytona USA and Sega Rally boards drive the wheel one way then the other (8
+to 85 seconds), and a wheel that cannot move then gets no force until the game
+is reset.  Virtua Racing sends its board nothing with CABINET TYPE
 STANDARD (TEST, GAME SYSTEM): a blank NVRAM in Supermodel gets the game's own
 factory settings, which are not STANDARD, so nothing needs changing.
 

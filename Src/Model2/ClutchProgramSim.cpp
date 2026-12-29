@@ -279,9 +279,11 @@ namespace
       s.ticks = 0;
     }
 
-    // DIP switch 4 ON (or the calibration failed): breakaway 5, the centre never set (00)
+    // DIP switch 4 ON (or the calibration failed): breakaway 5. The program leaves the centre at 00, which has the
+    // springs push to one end for good: set here, as CModel2DriveBoard::Write8 does for the emulated program
     void Skip(void)
     {
+      s.centre = 0x80;
       s.port46 = 0xFF;
       s.breakaway = 5;
       s.dipPower = DipPower();

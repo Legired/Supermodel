@@ -1849,8 +1849,9 @@ namespace GameMenu
       return "Star Wars Trilogy's board. 1-7 and 1-8 both ON: the self-test (read at reset only).";
     case 0x546C5D1A: // EPR-16488A
     case 0x9A33B437: // EPR-17891
-      return "Daytona USA's and Sega Rally's board. 1..3: added to every power. 4 ON: no calibration at power-up. 5 ON "
-             "(Sega Rally): the display shows the last byte received.";
+      return "Daytona USA's and Sega Rally's board. 1..3: added to every power. 4 ON: no calibration at power-up "
+             "(OFF: the wheel must move by itself then, up to 85 s, or there is no force). 5 ON (Sega Rally): the "
+             "display shows the last byte received.";
     case 0x45C02763: // EPR-15111
       return "Virtua Racing's board: a bank per player. 1..3: the motor's weight. 4 ON: no calibration (and mandatory "
              "for a missing seat).";

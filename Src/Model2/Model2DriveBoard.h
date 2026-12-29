@@ -31,8 +31,8 @@
  *              shared RAM byte 11; the 2A games: I/O port E)
  *   OUT 23     the reply, on the main board's I/O port D (Daytona: the I/O
  *              board's IN2, shared RAM byte 10)
- *   IN 26      DIP switches: 7-6 equal for normal operation, 3 power-on
- *              calibration, 5-4 the display, 2-0 the strength (inverted)
+ *   IN 26      DIP switches (ON: 0): 7-6 equal for normal operation, 3 OFF for
+ *              the power-on measurement, 5-4 the display, 2-0 the strength
  *   IN 28-2B, 48-4B  the I/O chips' "SEGA" ID, checked at power-on
  *   OUT/IN 80  the ADC (channel select, then the 8 bits serially, MSB first):
  *              the wheel's position
@@ -48,9 +48,18 @@
  *
  * The work is done in the maskable interrupt (IM 1), which the program's
  * timeouts put at about 1 kHz (976 ticks per calibration step, 1000 for the
- * motor test): taken as 4 MHz / 4096. At power-on the board turns the wheel
- * left and right to find its ends and centre, as the cabinet does; without a
- * force feedback wheel that moves, it gives up and drives no force.
+ * motor test): taken as 4 MHz / 4096.
+ *
+ * With switch 4 (bit 3) OFF the board measures the cabinet's centring spring at
+ * power-on: it pushes the wheel one way then the other, a step more every 1 s
+ * (Sega Rally: 2.6 s), until it moves. A PC wheel has no such spring: that takes
+ * up to a minute and a half, and a wheel that does not move gets no force at
+ * all. Supermodel sets switch 4 ON, which skips it (as upstream, 7ed3bab5):
+ * Daytona's program then takes 5 as the power that moves the wheel, Sega Rally's
+ * adds none. But Daytona's sets the wheel's centre (80) in the measurement, and
+ * keeps 00 without it: its springs would push to one end for good, the wheel
+ * straight. The centre is set for it (Write8). DriveBoardDIP1 = 00000000 has the
+ * measurement back.
  *
  * Virtua Racing's board (Model 1, EPR-15111) is the same hardware for two
  * seats: player 1 as above but its DIP bank DSW1 on port 25 (DSW2, player 2's,
@@ -90,6 +99,7 @@ public:
   void RunFrame(void) override;
 
   UINT8 Read8(UINT32 addr) override;
+  void Write8(UINT32 addr, UINT8 data) override;
   UINT8 IORead8(UINT32 portNum) override;
   void IOWrite8(UINT32 portNum, UINT8 data) override;
 
@@ -120,6 +130,7 @@ private:
   void SimulateFrame(void);
 
   bool  m_vr = false;           // EPR-15111 (Virtua Racing): two seats, DSW1 on port 25
+  bool  m_daytona = false;      // EPR-16488A (Daytona USA)
   uint32_t m_romlessCrc = 0;    // SimulateWithoutROM's program, 0 the ROM is there
   // SimulateDriveBoard: the program's logic, its interrupts at the emulated Z80's times
   std::unique_ptr<IClutchProgram> m_sim;
