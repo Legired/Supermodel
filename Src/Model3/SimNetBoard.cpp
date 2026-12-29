@@ -107,7 +107,7 @@ Result CSimNetBoard::Init(uint8_t* netRAMPtr, uint8_t* netBufferPtr)
 	m_round = (TicksMS() << 8) ^ (uint32_t(port_in) << 16) ^ port_out;	// rounds differ from machine to machine
 	if (!m_server)
 		return ErrorLog("Net board requires the network server.");
-	m_link = std::make_unique<CNetBoardLink>(m_server, addr_out, port_out);
+	m_link = std::make_unique<CNetBoardLink>(m_server, LinkTypes::Model3SimNetBoard, addr_out, port_out);
 
 	return Result::OKAY;
 }

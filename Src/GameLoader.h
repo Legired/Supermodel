@@ -139,6 +139,7 @@ private:
   Region::ptr_t ChosenFiles(const std::string &game_name, const Region::ptr_t &region, const ZipArchive &zip) const;
   bool LoadRegion(ROM *buffer, const GameLoader::Region::ptr_t &region, const ZipArchive &zip) const;
   bool LoadROMs(ROMSet *rom_set, const std::string &game_name, const ZipArchive &zip) const;
+  void LoadDeviceROMs(ROMSet *rom_set, const Game &game, const std::string &rom_dir, const ZipArchive &game_zip) const;
 
   // ROM patches (see SetRomPatcher): the game being loaded's
   std::function<std::shared_ptr<RomPatches::Patcher>(const std::string &game)> m_rom_patcher_for;

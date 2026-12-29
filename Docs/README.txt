@@ -725,11 +725,12 @@ listings): Virtua Racing and Virtua Formula (EPR-15111, in no MAME set: else
 simulated), Daytona USA (EPR-16488A), Sega Rally Championship (EPR-17891), Indy
 500, Sega Touring Car Championship, Over Rev and Super GT 24h (EPR-18261, the
 same board as Le Mans 24's on Model 3; MAME's sets have it for stcc only).  The
-Daytona USA and Sega Rally boards calibrate at power-up by driving the wheel
-one way then the other (8 to 85 seconds): a force feedback wheel that cannot
-move then (held, or not playing the effects) makes the board give up, and no
-force comes until the game is reset.  Virtua Racing's board is set (DIP switch
-4 ON) not to calibrate.  Virtua Racing sends its board nothing with CABINET TYPE
+Daytona USA, Sega Rally and Virtua Racing boards are set (DIP switch 4 ON) not
+to measure the cabinet's centring spring at power-up, which a PC wheel does not
+have: the force is there from the start.  With switch 1-4 OFF (DriveBoardDIP1),
+the Daytona USA and Sega Rally boards drive the wheel one way then the other (8
+to 85 seconds), and a wheel that cannot move then gets no force until the game
+is reset.  Virtua Racing sends its board nothing with CABINET TYPE
 STANDARD (TEST, GAME SYSTEM): a blank NVRAM in Supermodel gets the game's own
 factory settings, which are not STANDARD, so nothing needs changing.
 
@@ -776,8 +777,8 @@ settings (constant force separately for each direction):
     DirectInputConstForceRightMax = 100
     DirectInputSelfCenterMax = 100
     DirectInputFrictionMax = 100
-    DirectInputVibrateMax = 100
     DirectInputDamperMax = 100
+    DirectInputVibrateMax = 100
 
 They are given as percentages and represent the maximum strength for each
 effect.  A setting of 0 disables them entirely.  Values above 100% are
@@ -1561,11 +1562,13 @@ not.  All options are case sensitive.
 
     Option:         -no-idle-skip
 
-    Description:    Executes PowerPC idle loops (loops that only wait for an
-                    interrupt to change memory) in full.  By default they are
-                    detected and skipped up to the next event, which saves host
-                    CPU time without changing emulated timing.  Use this option
-                    if a game behaves differently with idle skipping enabled.
+    Description:    Executes the main CPU's idle loops (loops that only wait for
+                    an interrupt to change memory, or for a line of the screen)
+                    in full.  By default they are detected and skipped up to the
+                    next event, which saves host CPU time without changing
+                    emulated timing.  Use this option if a game behaves
+                    differently with idle skipping enabled.  Applies to Model 3
+                    and Namco System 23 only.
 
     ----------------
 
@@ -1915,8 +1918,9 @@ All settings are case sensitive.
 
     Argument:       Integer.
 
-    Description:    If set to 1 (the default), PowerPC idle loops are skipped;
-                    if set to 0, they are executed in full.  Equivalent to the
+    Description:    If set to 1 (the default), the main CPU's idle loops are
+                    skipped; if set to 0, they are executed in full.  Applies to
+                    Model 3 and Namco System 23 only.  Equivalent to the
                     '-idle-skip' and '-no-idle-skip' command line options.
 
     ----------------
@@ -2101,6 +2105,19 @@ All settings are case sensitive.
 
     ----------------
 
+    Name:           SoftwareRendering
+
+    Argument:       Boolean value (true or false).
+
+    Description:    If true, each frame is drawn in software instead of with
+                    OpenGL.  This is slow, and is intended for debugging: the
+                    software renderer is the reference for the OpenGL renderer.
+                    Applies to all systems except Model 3 and PRO-1000.
+                    The default is false.  There is no command line option for
+                    this setting, and the GUI does not show it.
+
+    ----------------
+
     Name:           EmulateDSB
 
     Argument:       Integer.
@@ -2152,12 +2169,14 @@ All settings are case sensitive.
                     MasterVolumeModel2
                     MasterVolumeModel3
                     MasterVolumeSystem32
+                    MasterVolumeNamco
 
     Argument:       Integer, 0 to 400 (percent; 100 by default).
 
     Description:    The volume of the whole mix of the Model 1, Model 2,
-                    Model 3 or System 32 games (the platform of the game
-                    running; Model 3's for the PRO-1000), after
+                    Model 3, System 32 or Namco (System 21, 22 and 23) games
+                    (the platform of the game running; Model 3's for the
+                    PRO-1000), after
                     SoundVolume and MusicVolume, for fine-tuning: the
                     platforms' levels are already matched in the code.  At
                     SoundVolume and MusicVolume 100 and a stereo output, the
@@ -2880,6 +2899,16 @@ All settings are case sensitive.
 
     ----------------
 
+    Name:           InputGunPedal
+
+    Argument:       String.
+
+    Description:    Mapping for the light gun's foot pedal ('Time Crisis').
+                    Hold it to leave cover; release it to hide and reload.
+                    Can only be set in the 'Global' section.
+
+    ----------------
+
     Name:           InputLongPass
                     InputLongPass2
                     InputShortPass
@@ -3419,6 +3448,7 @@ Copyright (c) David Haywood
 Copyright (c) ElSemi
 Copyright (c) Ernesto Corvi
 Copyright (c) Farfetch'd
+Copyright (c) Karl Stenerud
 Copyright (c) Matthew Daniels
 Copyright (c) Miguel Angel Horna
 Copyright (c) Morten Shearman Kirkegaard
@@ -3428,6 +3458,7 @@ Copyright (c) R. Belmont
 Copyright (c) Robbbert
 Copyright (c) Samuel Neves
 Copyright (c) smf
+Copyright (c) Tony La Porta
 Copyright (c) Ville Linde
 All rights reserved.
 

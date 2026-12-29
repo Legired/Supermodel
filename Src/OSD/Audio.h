@@ -42,8 +42,8 @@ extern void SetAudioType(Game::AudioTypes type);
 /*
  * SetAudioGame(game)
  *
- * The game: its platform's master volume (MasterVolumeModel1, 2 or 3, or
- * MasterVolumeSystem32, in %, read at each frame) scales the final mix, after
+ * The game: its platform's master volume (MasterVolumeModel1, 2 or 3,
+ * MasterVolumeSystem32 or MasterVolumeNamco, in %, read at each frame) scales the final mix, after
  * SoundVolume and MusicVolume, with the platforms' level calibration (Model 3:
  * front and rear folded into a stereo output) and the quiet games' own.
  */
