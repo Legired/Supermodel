@@ -30,39 +30,9 @@
 #include "OSD/Logger.h"
 #include <cstring>
 
-namespace NetBoardProtocol
-{
-#pragma pack(push, 1)
-
-  struct JoinMessage: public NetProtocol::MessageHeader
-  {
-    static constexpr uint32_t ID = NetProtocol::ID("NBJ1");
-
-    JoinMessage()
-      : MessageHeader(ID, sizeof(JoinMessage))
-    {
-    }
-  };
-
-  static_assert(sizeof(JoinMessage) == 8, "JoinMessage must be 8 bytes");
-
-  // Then follows the block of data
-  struct DataMessage: public NetProtocol::MessageHeader
-  {
-    static constexpr uint32_t ID = NetProtocol::ID("NBD1");
-
-    DataMessage(size_t dataLength = 0)
-      : MessageHeader(ID, sizeof(DataMessage) + dataLength)
-    {
-    }
-  };
-
-  static_assert(sizeof(DataMessage) == 8, "DataMessage must be 8 bytes");
-
-#pragma pack(pop)
-}
-
-using namespace NetBoardProtocol;
+// Join is only a MessageHeader (with LinkType::joinID). Data is a
+// MessageHeader (with LinkType::dataID), then the block of data.
+using NetProtocol::MessageHeader;
 
 // An input connection without data for so long gives way to a new one from the
 // same address
@@ -89,7 +59,7 @@ void CNetBoardLink::Send(const void *data, size_t length)
   }
   if (!output)
     return;
-  DataMessage header(length);
+  MessageHeader header(m_type.dataID, sizeof(MessageHeader) + length);
   std::vector<uint8_t> message(header.size);
   memcpy(message.data(), &header, sizeof(header));
   if (length > 0)
@@ -144,7 +114,7 @@ bool CNetBoardLink::Connect(void)
   std::shared_ptr<CTCPConnection> output = m_server->Connect(m_address, m_port, &m_cancel);
   if (!output)
     return false;
-  output->Send(JoinMessage());
+  output->Send(MessageHeader(m_type.joinID, sizeof(MessageHeader)));
   std::lock_guard<std::mutex> lock(m_mutex);
   m_output = output;
   return true;
@@ -171,14 +141,14 @@ bool CNetBoardLink::OnJoin(const std::shared_ptr<CTCPConnection> &connection)
     // machine, the same one in a ring of two, is opened again too
     if (PeerHost(*m_input) == PeerHost(*connection) && Clock::now() - m_lastInput > STALE_INPUT)
     {
-      InfoLog("Net board: %s linked again, its former connection is closed.", connection->GetPeerName().c_str());
+      InfoLog("%s: %s linked again, its former connection is closed.", m_type.name, connection->GetPeerName().c_str());
       m_input->Close();
       if (m_output)
         m_output->Close();
     }
     else
     {
-      ErrorLog("Net board: %s tried to link, but %s is the previous machine. Make sure that each machine has a different next machine.", connection->GetPeerName().c_str(), m_input->GetPeerName().c_str());
+      ErrorLog("%s: %s tried to link, but %s is the previous machine. Make sure that each machine has a different next machine.", m_type.name, connection->GetPeerName().c_str(), m_input->GetPeerName().c_str());
       return false;
     }
   }
@@ -195,11 +165,11 @@ bool CNetBoardLink::OnData(const std::shared_ptr<CTCPConnection> &connection, co
   std::lock_guard<std::mutex> lock(m_mutex);
   if (connection != m_input)
   {
-    ErrorLog("Net board: %s sent data before it linked.", connection->GetPeerName().c_str());
+    ErrorLog("%s: %s sent data before it linked.", m_type.name, connection->GetPeerName().c_str());
     return false;
   }
   m_lastInput = Clock::now();
-  m_queue.emplace_back(message + sizeof(DataMessage), message + size);
+  m_queue.emplace_back(message + sizeof(MessageHeader), message + size);
   m_condition.notify_all();
   return true;
 }
@@ -212,16 +182,17 @@ void CNetBoardLink::OnDisconnect(const std::shared_ptr<CTCPConnection> &connecti
   m_condition.notify_all();   // also for the output connection
 }
 
-CNetBoardLink::CNetBoardLink(std::shared_ptr<CNetServer> server, const std::string &address, uint16_t port)
+CNetBoardLink::CNetBoardLink(std::shared_ptr<CNetServer> server, const LinkType &type, const std::string &address, uint16_t port)
   : m_server(std::move(server)),
+    m_type(type),
     m_address(address),
     m_port(port)
 {
-  m_joinHandler = m_server->RegisterHandler(JoinMessage::ID, [this](const std::shared_ptr<CTCPConnection> &connection, const uint8_t *, size_t size)
+  m_joinHandler = m_server->RegisterHandler(m_type.joinID, [this](const std::shared_ptr<CTCPConnection> &connection, const uint8_t *, size_t size)
   {
-    return size == sizeof(JoinMessage) && OnJoin(connection);
+    return size == sizeof(MessageHeader) && OnJoin(connection);
   });
-  m_dataHandler = m_server->RegisterHandler(DataMessage::ID, [this](const std::shared_ptr<CTCPConnection> &connection, const uint8_t *message, size_t size)
+  m_dataHandler = m_server->RegisterHandler(m_type.dataID, [this](const std::shared_ptr<CTCPConnection> &connection, const uint8_t *message, size_t size)
   {
     return OnData(connection, message, size);
   });

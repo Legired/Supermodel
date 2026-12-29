@@ -106,8 +106,15 @@
 #include "Model1/Model1.h"
 #include "Model2/Model2.h"
 #include "System32/System32.h"
+#include "NamcoSystem22/NamcoSystem22.h"
+#include "NamcoSystem21/NamcoSystem21.h"
+#include "NamcoSystem21/NamcoSystem21WinRun.h"
+#include "NamcoSystem23/NamcoSystem23.h"
 #include "Graphics/Model1Render.h"
 #include "Graphics/System32Render.h"
+#include "Graphics/NamcoSystem22Render.h"
+#include "Graphics/NamcoSystem21Render.h"
+#include "Graphics/NamcoSystem23Render.h"
 #include "Graphics/IRender2D.h"
 #include "OSD/Audio.h"
 #include "OSD/ConsoleInput.h"
@@ -1174,6 +1181,12 @@ static IRender2D *CreateRender2D(IEmulator *Emu)
     return new CModel1Render();
   if (dynamic_cast<CSystem32 *>(Emu))
     return new CSystem32Render();
+  if (dynamic_cast<CNamcoSystem22 *>(Emu))
+    return new CNamcoSystem22Render();
+  if (dynamic_cast<CNamcoSystem21 *>(Emu) || dynamic_cast<CNamcoSystem21WinRun *>(Emu))
+    return new CNamcoSystem21Render();
+  if (dynamic_cast<CNamcoSystem23 *>(Emu))
+    return new CNamcoSystem23Render();
   return new CRender2D(s_runtime_config);
 }
 
@@ -1572,7 +1585,7 @@ static bool SaveMenuSettings(const std::string &game, bool forGame)
     values.push_back(number(key));
   // The Sound, Emulation and network pages'
   auto text = [](const char *key) { return std::make_pair(std::string(key), s_runtime_config[key].ValueAs<std::string>()); };
-  for (const char *key : { "SoundVolume", "MusicVolume", "MasterVolumeModel1", "MasterVolumeModel2", "MasterVolumeModel3", "MasterVolumeSystem32",
+  for (const char *key : { "SoundVolume", "MusicVolume", "MasterVolumeModel1", "MasterVolumeModel2", "MasterVolumeModel3", "MasterVolumeSystem32", "MasterVolumeNamco",
                            "NbSoundChannels", "PowerPCFrequency", "Transparency" })
     values.push_back(number(key));
   for (const char *key : { "FlipStereo", "EmulateSound", "EmulateDSB", "New3DEngine", "QuadRendering", "HighLevelGeometrizer",
@@ -1724,6 +1737,14 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
   // Initialize and load ROMs
   if (Result::OKAY != Emu->Init(game, *rom_set))
     return 1;
+  // The outputs need the game: its name to their clients (MAMEHooker's, BackForceFeeder's). The Sega systems give it in
+  // their Init()
+  if (Outputs && (game.platform == Game::PLATFORM_NAMCOSYSTEM21 || game.platform == Game::PLATFORM_NAMCOSYSTEM22 ||
+                  game.platform == Game::PLATFORM_NAMCOSYSTEM23))
+  {
+    Outputs->SetGame(game);
+    Outputs->Attached();
+  }
   *rom_set = ROMSet();  // free up this memory we won't need anymore
 
   // Customized music for games with MPEG boards
@@ -2652,12 +2673,13 @@ Util::Config::Node DefaultConfig()
   // only 2B has the low level one (2A/2C are always simulated)
   config.Set("HighLevelGeometrizer", true, "Core");
   config["HighLevelGeometrizer"].GetValue()->GetValueRange()->SetNote("Model 1/2 only");
-  // CModel1, CModel2: how translucent polygons (Model 1 moire, Model 2
-  // checkerboard) are drawn: every other pixel (1x1), every other pixel of
-  // the native grid (scaled with the resolution), or blended 50%
+  // CModel1, CModel2, CNamcoSystem23: how translucent polygons (Model 1 moire,
+  // Model 2 checkerboard, System 23 half blend) are drawn: every other pixel
+  // (1x1), every other pixel of the native grid (scaled with the resolution),
+  // or blended 50% (System 23: as Original)
   config.Set("Transparency", 0, "Video", 0, 0, { 0,1,2 });
   SetLabels("Transparency", { "Original", "Moire", "Blend" });
-  config["Transparency"].GetValue()->GetValueRange()->SetNote("Model 1/2 only");
+  config["Transparency"].GetValue()->GetValueRange()->SetNote("Model 1/2, Namco System 23 (Blend: as Original)");
   config.Set<std::string>("ROMDirectory", FileSystemPath::GetPath(FileSystemPath::ROMs), "Core", "", ""); // where the GUI looks for <romset>.zip
   // 2D and 3D graphics engines
 #ifndef SUPERMODEL_OSX
@@ -2683,6 +2705,7 @@ Util::Config::Node DefaultConfig()
   config.Set("MasterVolumeModel2", 100, "Sound", 0, 400);
   config.Set("MasterVolumeModel3", 100, "Sound", 0, 400);
   config.Set("MasterVolumeSystem32", 100, "Sound", 0, 400);
+  config.Set("MasterVolumeNamco", 100, "Sound", 0, 400);
   // CDriveBoard
   config.Set("ForceFeedback", false, "ForceFeedback");
   // The drive board's program run by its Z80 (emulated), or its logic (simulated: EPR-18261 so far)
@@ -2768,6 +2791,8 @@ Util::Config::Node DefaultConfig()
   config.Set("New3DEngine", true, "Video");
   config["New3DEngine"].GetValue()->GetValueRange()->SetNote("Model 3 only");
   config.Set("QuadRendering", true, "Video");
+  config["QuadRendering"].GetValue()->GetValueRange()->SetNote("Model 2/3 only");
+  config.Set("SoftwareRendering", false);  // for debugging: not in the GUI, no command-line option
   config.Set("XResolution", 496, "Video");
   config.Set("YResolution", 384, "Video");
   config.SetEmpty("WindowXPosition");
@@ -2848,13 +2873,20 @@ Util::Config::Node DefaultConfig()
   config.Set("SDLVibrateMax", 100, "ForceFeedback", 0, 100);
   config.Set("SDLConstForceThreshold", 30, "ForceFeedback", 0, 100);
 #endif
-  // Network. PortIn is the port of the network server (net board and PRO-1000
-  // SCSI TCP bridge). PortOut and AddressOut give the next net board machine.
+  // Network. PortIn is the port of the network server (links between machines
+  // and PRO-1000 SCSI TCP bridge). PortOut and AddressOut give the next
+  // machine of the link.
   config.Set("Network", false, "Network");
   config.Set("SimulateNet", true, "Network");
+  config["SimulateNet"].GetValue()->GetValueRange()->SetNote("Model 3 only");
   config.Set("PortIn", unsigned(NetProtocol::DEFAULT_PORT), "Network");
   config.Set("PortOut", unsigned(1971), "Network");
   config.Set<std::string>("AddressOut", "127.0.0.1", "Network", "", "");
+  // Linked machines wait for each other at each frame. Model 3's net board
+  // always waits. Model 1's and Model 2's links do not use it: they were made
+  // and tested without (Model1CommFrameSync, Model2CommFrameSync, false)
+  config.Set("NetFrameSync", true, "Network");
+  config["NetFrameSync"].GetValue()->GetValueRange()->SetNote("System 32, System 22 and System 23 only");
   // Automatic link (NetAuto.h): the machines running the game find each other
   config.Set("NetAuto", false, "Network");
   config.Set("NetAutoWait", unsigned(10000), "Network", unsigned(2000), unsigned(120000));
@@ -3175,8 +3207,9 @@ static void Help(void)
   puts("  -no-threads             Disable multi-threading entirely");
   puts("  -gpu-multi-threaded     Run graphics rendering in separate thread [Default]");
   puts("  -no-gpu-thread          Run graphics rendering in main thread");
-  puts("  -idle-skip              Skip PowerPC idle loops [Default]");
-  puts("  -no-idle-skip           Execute PowerPC idle loops in full");
+  puts("  -idle-skip              Skip the main CPU's idle loops (Model 3 and System 23)");
+  puts("                          [Default]");
+  puts("  -no-idle-skip           Execute idle loops in full");
   puts("  -high-level-geometrizer  Model 1/2 only: simulate the geometrizer (fast)");
   puts("                          [Default]");
   puts("  -no-high-level-geometrizer  Model 1/2 only: run the geometrizer DSP programs");
@@ -3208,9 +3241,10 @@ static void Help(void)
   puts("  -barrel-radius=<n>      Curvature radius, % of the frame [Default: 50]");
   puts("  -upscalemode=<n>        2D layer upscaling filter mode (range 0-3)");
   puts("  -crtcolors=<n>          CRT color emulation (range 0-5)");
-  puts("  -transparency=<n>       Model 1/2 translucent polygons: 0=original (1x1 pixel");
-  puts("                          checkerboard) [Default], 1=moire (native pixel");
-  puts("                          checkerboard, scaled), 2=blend");
+  puts("  -transparency=<n>       Model 1/2, System 23 translucent polygons: 0=original");
+  puts("                          (1x1 pixel checkerboard) [Default], 1=moire (native");
+  puts("                          pixel checkerboard, scaled), 2=blend (System 23:");
+  puts("                          original)");
   puts("  -no-throttle            Disable frame rate lock");
   puts("  -vsync                  Lock to vertical refresh rate [Default]");
   puts("  -no-vsync               Do not lock to vertical refresh rate");
@@ -3250,14 +3284,21 @@ static void Help(void)
   puts("  -no-dsb                 Disable Digital Sound Board (MPEG music)");
   puts("");
   puts("Net Options:");
-  puts("  -no-net                 Disable net board [Default]");
-  puts("  -net                    Enable net board");
-  puts("  -simulate-netboard      Simulate the net board [Default]");
-  puts("  -emulate-netboard       Emulate the net board (requires -no-threads)");
-  printf("  -port=<n>, -port-in=<n> TCP port of this machine (net board and PRO-1000)\n"
+  puts("  -no-net                 Do not link machines [Default]");
+  puts("  -net                    Link machines (Model 3 net board, Model 1, Model 2");
+  puts("                          and System 32 communication boards, System 21, 22");
+  puts("                          and 23 links)");
+  puts("  -simulate-netboard      Simulate the net board (Model 3 only) [Default]");
+  puts("  -emulate-netboard       Emulate the net board (Model 3 only; requires");
+  puts("                          -no-threads)");
+  printf("  -port=<n>, -port-in=<n> TCP port of this machine (links and PRO-1000)\n"
          "                          [Default: %u]\n", defaultConfig["PortIn"].ValueAs<unsigned>());
   printf("  -port-out=<n>           TCP port of the next machine [Default: %u]\n", defaultConfig["PortOut"].ValueAs<unsigned>());
   printf("  -address-out=<addr>     Address of the next machine [Default: %s]\n", defaultConfig["AddressOut"].ValueAs<std::string>().c_str());
+  puts("  -net-frame-sync         Linked machines wait for each other at each frame");
+  puts("                          [Default]");
+  puts("  -no-net-frame-sync      Linked machines do not wait for each other (both for");
+  puts("                          System 32, 22 and 23; Model 3 always waits)");
   puts("  -net-auto               Automatic link: the machines started with the game on\n"
        "                          the local network find each other (the first started\n"
        "                          is 1, the others join it during -net-auto-wait; those\n"
@@ -3526,6 +3567,8 @@ static ParsedCommandLine ParseCommandLine(int argc, char **argv)
     { "-no-net-auto",         { "NetAuto",          false } },
     { "-simulate-netboard",   { "SimulateNet",      true } },
     { "-emulate-netboard",    { "SimulateNet",      false } },
+    { "-net-frame-sync",      { "NetFrameSync",     true } },
+    { "-no-net-frame-sync",   { "NetFrameSync",     false } },
     { "-no-force-feedback",   { "ForceFeedback",    false } },
     { "-force-feedback",      { "ForceFeedback",    true } },
     { "-simulate-driveboard", { "SimulateDriveBoard", true } },
@@ -4214,6 +4257,14 @@ int main(int argc, char **argv)
     Emu = new CModel2(s_runtime_config, Inputs, emuOutputs, netServer);
   else if (game.platform == Game::PLATFORM_SYSTEM32)
     Emu = new CSystem32(s_runtime_config, Inputs, emuOutputs, netServer);
+  else if (game.platform == Game::PLATFORM_NAMCOSYSTEM22)
+    Emu = new CNamcoSystem22(s_runtime_config, Inputs, emuOutputs, netServer);
+  else if (game.platform == Game::PLATFORM_NAMCOSYSTEM21 && game.stepping == Game::Stepping::NAMCOSYSTEM21_WINRUN)
+    Emu = new CNamcoSystem21WinRun(s_runtime_config, Inputs, emuOutputs, netServer);
+  else if (game.platform == Game::PLATFORM_NAMCOSYSTEM21)
+    Emu = new CNamcoSystem21(s_runtime_config, Inputs, emuOutputs, netServer);
+  else if (game.platform == Game::PLATFORM_NAMCOSYSTEM23)
+    Emu = new CNamcoSystem23(s_runtime_config, Inputs, emuOutputs, netServer);
   else
     Emu = new CModel3(s_runtime_config, Inputs, emuOutputs, netServer);
 

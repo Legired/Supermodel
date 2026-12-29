@@ -80,7 +80,7 @@ void CModel1Comm::Init(std::shared_ptr<CNetServer> server, const std::string &ad
   m_wingWar = game == "wingwar";
   if (server)
   {
-    m_link = std::make_unique<CNetBoardLink>(server, address, port);
+    m_link = std::make_unique<CNetBoardLink>(server, LinkTypes::Model1Comm, address, port);
     m_connectThread = std::thread(&CModel1Comm::ConnectProc, this);
   }
 }

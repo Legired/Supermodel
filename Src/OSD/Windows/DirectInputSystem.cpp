@@ -1280,23 +1280,6 @@ void CDirectInputSystem::OpenJoysticks()
 	}
 }
 
-// A joystick's effects stop when it is unacquired, or on a stop-all: the next update of each starts it again
-static void SetEffectsStopped(DIJoyInfo &info)
-{
-	memset(info.dInputEffectPlaying, 0, sizeof(info.dInputEffectPlaying));
-}
-
-// Acquiring a joystick exclusively resets its force feedback, and a device may ignore an effect started while it resets
-// (Back Force Feeder, about 15 ms): the effects are held for this long (ms), then those last asked for are started, even
-// if the game sends nothing new (a centring spring is sent once, at power-on, before the joystick is first acquired)
-static const ULONGLONG EFFECTS_HOLD_TIME = 100;
-
-static void HoldEffects(DIJoyInfo &info)
-{
-	SetEffectsStopped(info);
-	info.dInputEffectsResumeAt = GetTickCount64() + EFFECTS_HOLD_TIME;
-}
-
 void CDirectInputSystem::ActivateJoysticks()
 {
 	// Set DirectInput cooperative level of joysticks
@@ -1317,7 +1300,7 @@ void CDirectInputSystem::ActivateJoysticks()
 			else
 				joystick->SetCooperativeLevel(m_hwnd, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
 			joystick->Acquire();
-			HoldEffects(*it);
+			HoldJoystickEffects(*it);
 		}
 		joyNum++;
 	}
@@ -1390,7 +1373,7 @@ void CDirectInputSystem::PollJoysticks()
 				hr = joystick->Acquire();
 				while (hr == DIERR_INPUTLOST)
 					hr = joystick->Acquire();
-				HoldEffects(*it);
+				HoldJoystickEffects(*it);
 
 				if (hr == DIERR_OTHERAPPHASPRIO || hr == DIERR_INVALIDPARAM || hr == DIERR_NOTINITIALIZED)
 				{
@@ -1402,23 +1385,92 @@ void CDirectInputSystem::PollJoysticks()
 			// Update joystick's DirectInput state
 			joystick->GetDeviceState(sizeof(DIJOYSTATE2), pJoyState);
 
-			if (it->dInputEffectsResumeAt != 0 && GetTickCount64() >= it->dInputEffectsResumeAt)
-				ResumeJoystickEffects(int(it - m_diJoyInfos.begin()));
+			// The hold after an acquisition over: the effects start again
+			ResumeJoystickEffects(*it);
 		}
 	}
 }
 
-void CDirectInputSystem::ResumeJoystickEffects(int joyNum)
+// Acquiring a joystick exclusively resets its force feedback, and a device may
+// ignore an effect started while it resets: its effects are held for this long
+// (ms), then the last ones asked for are started again, even if the game sends
+// nothing new (a centring spring may be sent once, before the joystick is first
+// acquired)
+static const ULONGLONG EFFECTS_HOLD_TIME = 100;
+
+// While they are held, the effects are made on the device one at a time, with
+// this pause (ms) before each, and nothing else sent to it meanwhile. vJoy can
+// refuse a new effect that comes right behind other reports, and Windows'
+// pid.dll then crashes: it frees an effect block that it never got. An effect
+// made at its first use, during a race, was exposed to that; so were all of
+// them after each acquisition, which clears the device
+static const ULONGLONG EFFECTS_PREPARE_TIME = 50;
+
+// The most used first, for a device that holds few effects
+static const struct { EForceFeedback id; const char *setting; } s_effectOrder[NUM_FF_EFFECTS] =
 {
-	DIJoyInfo &info = m_diJoyInfos[joyNum];
+	{ FFConstantForce, "DirectInputConstForceLeftMax" },
+	{ FFSelfCenter,    "DirectInputSelfCenterMax" },
+	{ FFVibrate,       "DirectInputVibrateMax" },
+	{ FFDamper,        "DirectInputDamperMax" },
+	{ FFFriction,      "DirectInputFrictionMax" }
+};
+
+void CDirectInputSystem::HoldJoystickEffects(DIJoyInfo &info)
+{
+	std::lock_guard<std::mutex> lock(m_ffMutex);
+	memset(info.dInputEffectPlaying, 0, sizeof(info.dInputEffectPlaying));
+	info.dInputEffectsResumeAt = GetTickCount64() + EFFECTS_HOLD_TIME;
+	info.dInputNextEffect = 0;
+}
+
+// Makes the next effect on the device, not started. False when all are there
+bool CDirectInputSystem::PrepareNextJoystickEffect(DIJoyInfo &info)
+{
+	while (info.dInputNextEffect < NUM_JOY_AXES * NUM_FF_EFFECTS)
+	{
+		int axisNum = info.dInputNextEffect / NUM_FF_EFFECTS;
+		const auto &effect = s_effectOrder[info.dInputNextEffect % NUM_FF_EFFECTS];
+		info.dInputNextEffect++;
+
+		// Effects turned off by their setting are never sent
+		bool enabled = m_config[effect.setting].ValueAs<unsigned>() != 0 ||
+			(effect.id == FFConstantForce && m_config["DirectInputConstForceRightMax"].ValueAs<unsigned>() != 0);
+		if (!info.dInputAxisUsed[axisNum] || !enabled)
+			continue;
+
+		HRESULT hr;
+		LPDIRECTINPUTEFFECT *pEffect = &info.dInputEffects[axisNum][effect.id];
+		if (*pEffect == NULL)
+			hr = CreateJoystickEffect(m_di8Joysticks[info.dInputNum], axisNum, ForceFeedbackCmd{ effect.id, 0.0f }, pEffect);
+		else
+			hr = (*pEffect)->Download();
+		if (FAILED(hr))
+			InfoLog("Force feedback: effect %d not available on axis %d (error %08X).", (int)effect.id, axisNum, (unsigned)hr);
+		return true;
+	}
+	return false;
+}
+
+void CDirectInputSystem::ResumeJoystickEffects(DIJoyInfo &info)
+{
+	std::lock_guard<std::mutex> lock(m_ffMutex);
+	if (info.dInputEffectsResumeAt == 0 || GetTickCount64() < info.dInputEffectsResumeAt)
+		return;
+	if (PrepareNextJoystickEffect(info))
+	{
+		info.dInputEffectsResumeAt = GetTickCount64() + EFFECTS_PREPARE_TIME;
+		return;
+	}
 	info.dInputEffectsResumeAt = 0;
 	for (int axisNum = 0; axisNum < NUM_JOY_AXES; axisNum++)
 	{
 		for (int effNum = 0; effNum < NUM_FF_EFFECTS; effNum++)
 		{
-			ForceFeedbackCmd ffCmd = info.dInputEffectCmds[axisNum][effNum];
-			if (ffCmd.force != 0.0f)
-				ProcessForceFeedbackCmd(joyNum, axisNum, ffCmd);
+			const ForceFeedbackCmd &ffCmd = info.dInputEffectCmds[axisNum][effNum];
+			// One that is playing may have been set to 0 while held
+			if (ffCmd.force != 0.0f || info.dInputEffectPlaying[axisNum][effNum])
+				SendJoystickEffect(info, axisNum, ffCmd);
 		}
 	}
 }
@@ -1814,6 +1866,150 @@ bool CDirectInputSystem::IsJoyButPressed(int joyNum, int butNum) const
 	return !!m_diJoyStates[joyNum].rgbButtons[butNum];
 }
 
+bool CDirectInputSystem::SendJoystickEffect(DIJoyInfo &info, int axisNum, ForceFeedbackCmd ffCmd)
+{
+	LPDIRECTINPUTDEVICE8 joystick = m_di8Joysticks[info.dInputNum];
+	HRESULT hr;
+
+	// Create effect for given axis if has not already been created (normally done by PrepareNextJoystickEffect)
+	int effNum = (int)ffCmd.id;
+	LPDIRECTINPUTEFFECT *pEffect = &info.dInputEffects[axisNum][effNum];
+	if ((*pEffect) == NULL)
+	{
+		if (FAILED(hr = CreateJoystickEffect(joystick, axisNum, ffCmd, pEffect)))
+			return false;
+	}
+
+	LONG lDirection = 0;
+	DICONSTANTFORCE dicf;
+	DICONDITION dic;
+	DIPERIODIC dip;
+	//DIENVELOPE die;
+
+	// Set common parameters
+	DIEFFECT eff{};
+	eff.dwSize = sizeof(DIEFFECT);
+	eff.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
+	eff.cAxes = 1;
+	eff.rglDirection = &lDirection;
+	eff.dwStartDelay = 0;
+	eff.lpEnvelope = NULL;
+
+	// Set command specific parameters
+	LONG lFFMag;
+	DWORD dFFMag;
+	switch (ffCmd.id)	
+	{
+		case FFConstantForce:
+			//printf("FFConstantForce %0.2f\n", 100.0f * ffCmd.force);
+			if (ffCmd.force >= 0.0f)
+			{
+			  unsigned dInputConstForceRightMax = m_config["DirectInputConstForceRightMax"].ValueAs<unsigned>();
+				if (dInputConstForceRightMax == 0)
+					return false;
+				lFFMag = (LONG)(-ffCmd.force * (float)(dInputConstForceRightMax * DI_EFFECTS_SCALE)); // Invert sign for DirectInput effect
+				dicf.lMagnitude = std::max<LONG>(lFFMag, -DI_EFFECTS_MAX);
+			}
+			else
+			{
+			  unsigned dInputConstForceLeftMax = m_config["DirectInputConstForceLeftMax"].ValueAs<unsigned>();
+				if (dInputConstForceLeftMax == 0)
+					return false;
+				lFFMag = (LONG)(-ffCmd.force * (float)(dInputConstForceLeftMax * DI_EFFECTS_SCALE)); // Invert sign for DirectInput effect
+				dicf.lMagnitude = std::min<LONG>(lFFMag, DI_EFFECTS_MAX);
+			}
+
+			eff.cbTypeSpecificParams = sizeof(DICONSTANTFORCE);
+			eff.lpvTypeSpecificParams = &dicf;
+			break;
+
+		case FFSelfCenter:
+		{
+			unsigned dInputSelfCenterMax = m_config["DirectInputSelfCenterMax"].ValueAs<unsigned>();
+			//printf("FFSelfCenter %0.2f\n", 100.0f * ffCmd.force);
+			if (dInputSelfCenterMax == 0)
+				return false;
+			lFFMag = (LONG)(ffCmd.force * (float)(dInputSelfCenterMax * DI_EFFECTS_SCALE));
+			dic.lOffset = 0;
+			dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.dwPositiveSaturation = DI_FFNOMINALMAX;
+			dic.dwNegativeSaturation = DI_FFNOMINALMAX;
+			dic.lDeadBand = (LONG)(0.05 * DI_FFNOMINALMAX);
+
+			eff.cbTypeSpecificParams = sizeof(DICONDITION);
+			eff.lpvTypeSpecificParams = &dic;
+			break;
+      }
+		case FFFriction:
+	  {
+	    unsigned dInputFrictionMax = m_config["DirectInputFrictionMax"].ValueAs<unsigned>();
+			//printf("FFFriction %0.2f\n", 100.0f * ffCmd.force);
+			if (dInputFrictionMax == 0)
+				return false;
+			lFFMag = (LONG)(ffCmd.force * (float)(dInputFrictionMax * DI_EFFECTS_SCALE));
+			dic.lOffset = 0;
+			dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.dwPositiveSaturation = DI_FFNOMINALMAX;
+			dic.dwNegativeSaturation = DI_FFNOMINALMAX;
+			dic.lDeadBand = 0;
+
+			eff.cbTypeSpecificParams = sizeof(DICONDITION);
+			eff.lpvTypeSpecificParams = &dic;
+			break;
+      }
+		case FFDamper:
+		{
+			unsigned dInputDamperMax = m_config["DirectInputDamperMax"].ValueAs<unsigned>();
+			if (dInputDamperMax == 0)
+				return false;
+			lFFMag = (LONG)(ffCmd.force * (float)(dInputDamperMax * DI_EFFECTS_SCALE));
+			dic.lOffset = 0;
+			dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
+			dic.dwPositiveSaturation = DI_FFNOMINALMAX;
+			dic.dwNegativeSaturation = DI_FFNOMINALMAX;
+			dic.lDeadBand = 0;
+
+			eff.cbTypeSpecificParams = sizeof(DICONDITION);
+			eff.lpvTypeSpecificParams = &dic;
+			break;
+		}
+		case FFVibrate:
+		{
+		  unsigned dInputVibrateMax = m_config["DirectInputVibrateMax"].ValueAs<unsigned>();
+			//printf("FFVibrate %0.2f\n", 100.0f * ffCmd.force);
+			if (dInputVibrateMax == 0)
+				return false;
+			dFFMag = (DWORD)(ffCmd.force * (float)(dInputVibrateMax * DI_EFFECTS_SCALE));
+			dip.dwMagnitude = std::max<DWORD>(0, std::min<DWORD>(dFFMag, DI_EFFECTS_MAX));
+			dip.lOffset = 0;
+                dip.dwPhase = 0;
+                // 1/20th second, or the frequency the command asks for
+                dip.dwPeriod = ffCmd.hz > 0.0f ? (DWORD)(DI_SECONDS / std::clamp(ffCmd.hz, 1.0f, 500.0f)) : (DWORD)(0.05 * DI_SECONDS);
+
+			eff.cbTypeSpecificParams = sizeof(DIPERIODIC);
+			eff.lpvTypeSpecificParams = &dip;
+			break;
+      }
+		default:
+			// Unknown feedback command
+			return false;
+	}
+
+	// Set the new parameters, and start the effect only if it is not playing
+	// (new, or stopped since): starting it at every update restarts it, a
+	// periodic effect's phase with it, and the device gets a start each time.
+	// An update not downloaded (DI_DOWNLOADSKIPPED, the device is not acquired
+	// exclusively) or that failed leaves the start to the next one
+	bool &playing = info.dInputEffectPlaying[axisNum][effNum];
+	DWORD flags = playing ? DIEP_TYPESPECIFICPARAMS : DIEP_DIRECTION | DIEP_TYPESPECIFICPARAMS | DIEP_START;
+	hr = (*pEffect)->SetParameters(&eff, flags);
+	playing = SUCCEEDED(hr) && hr != DI_DOWNLOADSKIPPED;
+	return SUCCEEDED(hr);
+}
+
 bool CDirectInputSystem::ProcessForceFeedbackCmd(int joyNum, int axisNum, ForceFeedbackCmd ffCmd)
 {
 	DIJoyInfo *pInfo = &m_diJoyInfos[joyNum];
@@ -1910,160 +2106,41 @@ bool CDirectInputSystem::ProcessForceFeedbackCmd(int joyNum, int axisNum, ForceF
 	}
 	else
 	{
+		std::lock_guard<std::mutex> lock(m_ffMutex);
 		LPDIRECTINPUTDEVICE8 joystick = m_di8Joysticks[pInfo->dInputNum];
 
 		// See if command is to stop all force feedback, if so send appropriate command
 		if (ffCmd.id == FFStop)
 		{
-			SetEffectsStopped(*pInfo);
+			memset(pInfo->dInputEffectPlaying, 0, sizeof(pInfo->dInputEffectPlaying));
 			for (auto &axisCmds : pInfo->dInputEffectCmds)
+			{
 				for (ForceFeedbackCmd &cmd : axisCmds)
 					cmd.force = 0.0f;
+			}
 			return SUCCEEDED(hr = joystick->SendForceFeedbackCommand(DISFFC_STOPALL));
 		}
 
-		// Keep the command to start the effect again. Joystick not acquired yet, or only just: PollJoysticks starts it
+		// Keep the command, to start the effect again after the joystick is
+		// acquired. Not acquired yet, or only just: ResumeJoystickEffects starts it
 		int effNum = (int)ffCmd.id;
 		if (effNum < 0 || effNum >= NUM_FF_EFFECTS)
 			return false;
 		pInfo->dInputEffectCmds[axisNum][effNum] = ffCmd;
+		if (!pInfo->dInputAxisUsed[axisNum])
+		{
+			// The axis's first command: all its effects are made ready now, rather than each at its first use
+			pInfo->dInputAxisUsed[axisNum] = true;
+			if (m_activated)
+			{
+				int first = axisNum * NUM_FF_EFFECTS;
+				pInfo->dInputNextEffect = pInfo->dInputEffectsResumeAt != 0 ? std::min<int>(pInfo->dInputNextEffect, first) : first;
+				pInfo->dInputEffectsResumeAt = std::max<ULONGLONG>(pInfo->dInputEffectsResumeAt, GetTickCount64() + EFFECTS_PREPARE_TIME);
+			}
+		}
 		if (!m_activated || pInfo->dInputEffectsResumeAt != 0)
 			return true;
-
-		// Create effect for given axis if has not already been created
-		LPDIRECTINPUTEFFECT *pEffect = &pInfo->dInputEffects[axisNum][effNum];
-		if ((*pEffect) == NULL)
-		{
-			if (FAILED(hr = CreateJoystickEffect(joystick, axisNum, ffCmd, pEffect)))
-				return false;
-		}
-
-		LONG lDirection = 0;
-		DICONSTANTFORCE dicf;
-		DICONDITION dic;
-		DIPERIODIC dip;
-		//DIENVELOPE die;
-
-		// Set common parameters
-		DIEFFECT eff{};
-		eff.dwSize = sizeof(DIEFFECT);
-		eff.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
-		eff.cAxes = 1;
-		eff.rglDirection = &lDirection;
-		eff.dwStartDelay = 0;
-		eff.lpEnvelope = NULL;
-
-		// Set command specific parameters
-		LONG lFFMag;
-		DWORD dFFMag;
-		switch (ffCmd.id)	
-		{
-			case FFConstantForce:
-				//printf("FFConstantForce %0.2f\n", 100.0f * ffCmd.force);
-				if (ffCmd.force >= 0.0f)
-				{
-				  unsigned dInputConstForceRightMax = m_config["DirectInputConstForceRightMax"].ValueAs<unsigned>();
-					if (dInputConstForceRightMax == 0)
-						return false;
-					lFFMag = (LONG)(-ffCmd.force * (float)(dInputConstForceRightMax * DI_EFFECTS_SCALE)); // Invert sign for DirectInput effect
-					dicf.lMagnitude = std::max<LONG>(lFFMag, -DI_EFFECTS_MAX);
-				}
-				else
-				{
-				  unsigned dInputConstForceLeftMax = m_config["DirectInputConstForceLeftMax"].ValueAs<unsigned>();
-					if (dInputConstForceLeftMax == 0)
-						return false;
-					lFFMag = (LONG)(-ffCmd.force * (float)(dInputConstForceLeftMax * DI_EFFECTS_SCALE)); // Invert sign for DirectInput effect
-					dicf.lMagnitude = std::min<LONG>(lFFMag, DI_EFFECTS_MAX);
-				}
-
-				eff.cbTypeSpecificParams = sizeof(DICONSTANTFORCE);
-				eff.lpvTypeSpecificParams = &dicf;
-				break;
-
-			case FFSelfCenter:
-			{
-				unsigned dInputSelfCenterMax = m_config["DirectInputSelfCenterMax"].ValueAs<unsigned>();
-				//printf("FFSelfCenter %0.2f\n", 100.0f * ffCmd.force);
-				if (dInputSelfCenterMax == 0)
-					return false;
-				lFFMag = (LONG)(ffCmd.force * (float)(dInputSelfCenterMax * DI_EFFECTS_SCALE));
-				dic.lOffset = 0;
-				dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.dwPositiveSaturation = DI_FFNOMINALMAX;
-				dic.dwNegativeSaturation = DI_FFNOMINALMAX;
-				dic.lDeadBand = (LONG)(0.05 * DI_FFNOMINALMAX);
-
-				eff.cbTypeSpecificParams = sizeof(DICONDITION);
-				eff.lpvTypeSpecificParams = &dic;
-				break;
-      }
-			case FFFriction:
-		  {
-		    unsigned dInputFrictionMax = m_config["DirectInputFrictionMax"].ValueAs<unsigned>();
-				//printf("FFFriction %0.2f\n", 100.0f * ffCmd.force);
-				if (dInputFrictionMax == 0)
-					return false;
-				lFFMag = (LONG)(ffCmd.force * (float)(dInputFrictionMax * DI_EFFECTS_SCALE));
-				dic.lOffset = 0;
-				dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.dwPositiveSaturation = DI_FFNOMINALMAX;
-				dic.dwNegativeSaturation = DI_FFNOMINALMAX;
-				dic.lDeadBand = 0;
-
-				eff.cbTypeSpecificParams = sizeof(DICONDITION);
-				eff.lpvTypeSpecificParams = &dic;
-				break;
-      }
-			case FFDamper:
-			{
-				unsigned dInputDamperMax = m_config["DirectInputDamperMax"].ValueAs<unsigned>();
-				if (dInputDamperMax == 0)
-					return false;
-				lFFMag = (LONG)(ffCmd.force * (float)(dInputDamperMax * DI_EFFECTS_SCALE));
-				dic.lOffset = 0;
-				dic.lPositiveCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.lNegativeCoefficient = std::max<LONG>(0, std::min<LONG>(lFFMag, DI_EFFECTS_MAX));
-				dic.dwPositiveSaturation = DI_FFNOMINALMAX;
-				dic.dwNegativeSaturation = DI_FFNOMINALMAX;
-				dic.lDeadBand = 0;
-
-				eff.cbTypeSpecificParams = sizeof(DICONDITION);
-				eff.lpvTypeSpecificParams = &dic;
-				break;
-			}
-			case FFVibrate:
-			{
-			  unsigned dInputVibrateMax = m_config["DirectInputVibrateMax"].ValueAs<unsigned>();
-				//printf("FFVibrate %0.2f\n", 100.0f * ffCmd.force);
-				if (dInputVibrateMax == 0)
-					return false;
-				dFFMag = (DWORD)(ffCmd.force * (float)(dInputVibrateMax * DI_EFFECTS_SCALE));
-				dip.dwMagnitude = std::max<DWORD>(0, std::min<DWORD>(dFFMag, DI_EFFECTS_MAX));
-				dip.lOffset = 0;
-                dip.dwPhase = 0;
-                // 1/20th second, or the frequency the command asks for
-                dip.dwPeriod = ffCmd.hz > 0.0f ? (DWORD)(DI_SECONDS / std::clamp(ffCmd.hz, 1.0f, 500.0f)) : (DWORD)(0.05 * DI_SECONDS);
-
-				eff.cbTypeSpecificParams = sizeof(DIPERIODIC);
-				eff.lpvTypeSpecificParams = &dip;
-				break;
-      }
-			default:
-				// Unknown feedback command
-				return false;
-		}
-
-		// Set the new parameters, and start the effect only if it is not playing (new, or stopped since): starting it at
-		// every update would restart a periodic effect's phase each time, and the device gets a start with each update
-		bool &playing = pInfo->dInputEffectPlaying[axisNum][effNum];
-		DWORD flags = playing ? DIEP_TYPESPECIFICPARAMS : DIEP_DIRECTION | DIEP_TYPESPECIFICPARAMS | DIEP_START;
-		hr = (*pEffect)->SetParameters(&eff, flags);
-		// Not downloaded (the device is not acquired exclusively), or failed: started again by the next update
-		playing = SUCCEEDED(hr) && hr != DI_DOWNLOADSKIPPED;
-		return SUCCEEDED(hr);
+		return SendJoystickEffect(*pInfo, axisNum, ffCmd);
 	}
 }
 

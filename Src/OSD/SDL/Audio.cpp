@@ -155,7 +155,7 @@ void SetAudioType(Game::AudioTypes type)
     AudioType = type;
 }
 
-// The master volume of the game's platform (MasterVolumeModel1/2/3, MasterVolumeSystem32, 0-400 %), over the whole mix: the sound boards'
+// The master volume of the game's platform (MasterVolumeModel1/2/3, MasterVolumeSystem32, MasterVolumeNamco, 0-400 %), over the whole mix: the sound boards'
 // SoundVolume and MusicVolume stop at 200 %, and a stereo output averages the front and rear channels (half the level
 // of a game that plays on two of them), so the games could not reach a front-end's level. Past full scale, the mix clips
 static const char *s_masterVolumeKey = "MasterVolumeModel3";
@@ -175,7 +175,9 @@ void SetAudioGame(const Game &game)
     Game::Platform platform = game.platform;
     s_masterVolumeKey = platform == Game::PLATFORM_MODEL1 ? "MasterVolumeModel1" :
                         platform == Game::PLATFORM_MODEL2 ? "MasterVolumeModel2" :
-                        platform == Game::PLATFORM_SYSTEM32 ? "MasterVolumeSystem32" : "MasterVolumeModel3";
+                        platform == Game::PLATFORM_SYSTEM32 ? "MasterVolumeSystem32" :
+                        platform == Game::PLATFORM_NAMCOSYSTEM21 || platform == Game::PLATFORM_NAMCOSYSTEM22 ||
+                        platform == Game::PLATFORM_NAMCOSYSTEM23 ? "MasterVolumeNamco" : "MasterVolumeModel3";
     s_foldGain = platform == Game::PLATFORM_MODEL3 ? 1.7f : 1.0f;
     const std::string &family = game.parent.empty() ? game.name : game.parent;
     s_gameGain = family == "srally2" ? 1.6f : family == "srallyc" ? 1.25f : family == "overrev" ? 1.45f : 1.0f;

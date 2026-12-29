@@ -48,9 +48,10 @@ CModel2DriveBoard::CModel2DriveBoard(const Util::Config::Node &config)
   : CDriveBoard(config)
 {
   m_z80Clock = 4.0f;
-  // normal operation, power-on calibration, the display shows the wheel's
-  // position; the strength comes from the ForceFeedbackStrength setting
-  m_dip1 = 0xF8;
+  // normal operation, no power-on measurement (switch 4 ON, see the header),
+  // the display shows the wheel's position; the strength comes from the
+  // ForceFeedbackStrength setting
+  m_dip1 = 0xF0;
   m_dip2 = 0xFF;
 }
 
@@ -123,6 +124,7 @@ void CModel2DriveBoard::Reset(void)
   // The program: its ROM's, or the one simulated without it
   uint32_t crc = m_romlessCrc != 0 ? m_romlessCrc : uint32_t(crc32(0, m_rom, 0x10000));
   m_vr = crc == EPR15111_CRC32;
+  m_daytona = crc == EPR16488A_CRC32;
   if (m_vr)
   {
     // DSW1: the game, switch 4 ON (no calibration), the weight from ForceFeedbackStrength (CDriveBoard::Reset); DSW2:
@@ -374,6 +376,15 @@ UINT8 CModel2DriveBoard::Read8(UINT32 addr)
   if (addr >= 0xE000)
     return m_ram[addr - 0xE000];
   return 0xFF;
+}
+
+void CModel2DriveBoard::Write8(UINT32 addr, UINT8 data)
+{
+  CDriveBoard::Write8(addr, data);
+  // Daytona USA's program sets the wheel's centre (E122) in its measurement only: skipped, it stays 00 and the centring
+  // springs push to one end for good. Set as the measurement sets it when the program says it is ready (E001)
+  if (m_daytona && addr == 0xE001 && data == 1)
+    m_ram[0xE122 - 0xE000] = 0x80;
 }
 
 UINT8 CModel2DriveBoard::IORead8(UINT32 portNum)
