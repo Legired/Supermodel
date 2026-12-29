@@ -42,6 +42,7 @@
 #include <dinput.h>
 #include <XInput.h>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 #define NUM_DI_KEYS (sizeof(s_keyMap) / sizeof(DIKeyMapStruct))
@@ -84,9 +85,9 @@ struct DIJoyInfo
 	int dInputNum;
 	bool hasFFeedback;  // Device has force feedback: DirectInput plays it only when acquired exclusively
 	LPDIRECTINPUTEFFECT dInputEffects[NUM_JOY_AXES][NUM_FF_EFFECTS];
-	bool dInputEffectPlaying[NUM_JOY_AXES][NUM_FF_EFFECTS];  // Started, and not stopped since: an update leaves it playing
-	ForceFeedbackCmd dInputEffectCmds[NUM_JOY_AXES][NUM_FF_EFFECTS];  // Last command of each effect, to start it again (force 0: none)
-	ULONGLONG dInputEffectsResumeAt;  // Device acquired (again): effects held until this time (GetTickCount64), 0 when not held
+	bool dInputEffectPlaying[NUM_JOY_AXES][NUM_FF_EFFECTS];       // Started, and not stopped since: an update leaves it playing
+	ForceFeedbackCmd dInputEffectCmds[NUM_JOY_AXES][NUM_FF_EFFECTS];  // The last command of each effect, to start it again (force 0: none)
+	ULONGLONG dInputEffectsResumeAt;                              // Acquired (again): effects held until this time (GetTickCount64), 0 when not held
 
 	// XInput details
 	bool isXInput;  // True if joystick is XInput controller
@@ -171,6 +172,10 @@ private:
 	std::vector<DIJoyInfo> m_diJoyInfos;
 	std::vector<DIJOYSTATE2> m_diJoyStates;
 
+	// Guards the joysticks' force feedback state: commands can come from an
+	// emulation thread while the joysticks are polled
+	std::mutex m_ffMutex;
+
 	bool GetRegString(HKEY regKey, const char *regPath, std::string &str);
 
 	bool GetRegDeviceName(const char *rawDevName, char *name);
@@ -195,9 +200,13 @@ private:
 
 	void CloseJoysticks();
 
-	void ResumeJoystickEffects(int joyNum);
-
 	HRESULT CreateJoystickEffect(LPDIRECTINPUTDEVICE8 di8Joystick, int axisNum, ForceFeedbackCmd ffCmd, LPDIRECTINPUTEFFECT *di8Effect);
+
+	void HoldJoystickEffects(DIJoyInfo &info);
+
+	void ResumeJoystickEffects(DIJoyInfo &info);
+
+	bool SendJoystickEffect(DIJoyInfo &info, int axisNum, ForceFeedbackCmd ffCmd);
 
 	void LoadXInputDLL();
 

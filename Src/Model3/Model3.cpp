@@ -236,6 +236,7 @@
 #include "OSD/Video.h"
 #include "Util/Format.h"
 #include "Util/ByteSwap.h"
+#include <zlib.h>
 #include <functional>
 #include <set>
 #include <iostream>

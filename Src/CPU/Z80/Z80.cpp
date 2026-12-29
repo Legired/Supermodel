@@ -232,11 +232,35 @@ static const unsigned char cycleTables[5][256] = {
 
 // The conditional jumps, returns and calls: the cycle table holds what they take when the condition fails; when it
 // holds, a JR takes 5 cycles more (12), a RET 6 (11), a CALL 7 (17)
-#define JRC(cond)                                 do                                              {                                                 if (cond)                                       {                                                 cycles -= 5;                                    pc += (signed char) GetBYTE(pc) + 1;          }                                               else                                              pc += 1;                                    } while (0)
+#define JRC(cond)                           \
+  do                                        \
+  {                                         \
+    if (cond)                               \
+    {                                       \
+      cycles -= 5;                          \
+      pc += (signed char) GetBYTE(pc) + 1;  \
+    }                                       \
+    else                                    \
+      pc += 1;                              \
+  } while (0)
 
-#define RETC(cond)                                do                                              {                                                 if (cond)                                       {                                                 cycles -= 6;                                    POP(pc);                                      }                                             } while (0)
+#define RETC(cond)  \
+  do                \
+  {                 \
+    if (cond)       \
+    {               \
+      cycles -= 6;  \
+      POP(pc);      \
+    }               \
+  } while (0)
 
-#define CALLCC(cond)                              do                                              {                                                 if (cond)                                         cycles -= 7;                                  CALLC(cond);                                  } while (0)
+#define CALLCC(cond)  \
+  do                  \
+  {                   \
+    if (cond)         \
+      cycles -= 7;    \
+    CALLC(cond);      \
+  } while (0)
   
 
 /*******************************************************************************
