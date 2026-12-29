@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -81,7 +82,10 @@ namespace ScoreSync
   static std::string s_path;                // up to "event="
   static std::string s_cabinet;
   static unsigned s_timeout = 3000;
-  static std::vector<Range> s_ranges;       // empty until the server has answered
+  static std::vector<Range> s_ranges;       // the tables: empty until the server has answered
+  static std::vector<Range> s_writable;     // where the server may write: the tables and its other areas, sorted, joined
+  static std::vector<std::string> s_refused;  // what was refused, said once each
+  static bool s_none = false;               // 404: the server keeps nothing for this game, it is left alone
   static std::vector<uint8_t> s_seen;       // the tables at the last look
   static std::vector<uint8_t> s_sent;       // the tables the server has
   static std::vector<Mirror> s_mirrors;
@@ -216,51 +220,158 @@ namespace ScoreSync
       each(*m, [&](uint32_t address, size_t i) { bus->Write8(address, ram[i]); });
   }
 
-  // Reads an answer; ram: the backup RAM, where its bytes are written (or nullptr: only the tables to watch).
+  // The ranges sorted, those that touch or overlap joined
+  static std::vector<Range> Joined(std::vector<Range> ranges)
+  {
+    std::sort(ranges.begin(), ranges.end(), [](const Range &a, const Range &b) { return a.offset < b.offset; });
+    std::vector<Range> joined;
+    for (const Range &r : ranges)
+      if (!joined.empty() && r.offset <= joined.back().offset + joined.back().length)
+        joined.back().length = (std::max)(joined.back().length, r.offset + r.length - joined.back().offset);
+      else
+        joined.push_back(r);
+    return joined;
+  }
+
+  static bool Writable(size_t offset, size_t length)
+  {
+    return std::any_of(s_writable.begin(), s_writable.end(), [&](const Range &r)
+      { return offset >= r.offset && offset - r.offset <= r.length && length <= r.length - (offset - r.offset); });
+  }
+
+  static void None()
+  {
+    s_none = true;
+    InfoLog("Scores: the server keeps none for this game.");
+  }
+
+  static void Refuse(const std::string &what)
+  {
+    if (s_refused.size() >= 100 || std::find(s_refused.begin(), s_refused.end(), what) != s_refused.end())
+      return;
+    s_refused.push_back(what);
+    ErrorLog("Scores: refused from the server: %s.", what.c_str());
+  }
+
+  static std::string Text(const char *format, ...)
+  {
+    char text[200];
+    va_list list;
+    va_start(list, format);
+    vsnprintf(text, sizeof(text), format, list);
+    va_end(list);
+    return text;
+  }
+
+  // The parts of the backup RAM an answer declares, and the game's copies of them (ScoreSync.h). Kept as they were if
+  // it declares none
+  static void Declare(IEmulator *emulator, const std::string &text, size_t size)
+  {
+    std::vector<Range> ranges, writable;
+    std::vector<Mirror> mirrors;
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line))
+    {
+      std::istringstream in(line);
+      std::string command;
+      size_t offset = 0, length = 0;
+      in >> command >> std::hex >> offset;
+      if (command == "watch" || command == "area")
+      {
+        if (!(in >> length) || length == 0 || offset >= size || length > size - offset)
+        {
+          Refuse(Text("%s %zx %zx, not in the backup RAM", command.c_str(), offset, length));
+          continue;
+        }
+        writable.push_back({ offset, length });
+        if (command == "watch")
+          ranges.push_back({ offset, length });
+      }
+      else if (command == "mirror")
+      {
+        uint32_t address = 0;
+        std::string form;
+        if (in >> length >> address >> form && offset % 4 == 0 && length > 0 && (form == "raw" || form == "low" || form == "swap"))
+          mirrors.push_back({ offset, length, address, form });
+        else
+          Refuse(Text("mirror %zx %zx, not understood", offset, length));
+      }
+    }
+    if (ranges.empty())
+      return;
+    s_ranges = ranges;
+    writable = Joined(writable);
+    if (!std::equal(writable.begin(), writable.end(), s_writable.begin(), s_writable.end(), [](const Range &a, const Range &b) { return a.offset == b.offset && a.length == b.length; }))
+    {
+      std::string list;
+      for (const Range &r : writable)
+        list += Text(" %zx-%zx", r.offset, r.offset + r.length - 1);
+      InfoLog("Scores: the server may write in the backup RAM at%s.", list.c_str());
+    }
+    s_writable = writable;
+    s_mirrors.clear();
+    for (const Mirror &m : mirrors)
+    {
+      // (low, swap: 2 bytes of the copy for each 4 of the backup RAM)
+      const size_t copy = m.form == "raw" ? m.length : (m.length + 3) / 4 * 2;
+      if (!Writable(m.offset, m.length))
+        Refuse(Text("mirror %zx %zx, not in a declared range", m.offset, m.length));
+      else if (!emulator->InMainRAM(m.address, copy))
+        Refuse(Text("mirror %zx %zx %x, its copy is not in the main RAM", m.offset, m.length, m.address));
+      else
+        s_mirrors.push_back(m);
+    }
+  }
+
+  // Reads an answer; ram: the backup RAM, where its bytes are written (or nullptr: only what it declares).
   // snapshot: the one the answer is for, when the game runs: what the game changed since is left alone (its
   // counters, and their checksum, which it makes again itself)
   static unsigned Follow(IEmulator *emulator, const std::string &text, size_t size, uint8_t *ram, const std::vector<uint8_t> *snapshot = nullptr)
   {
-    std::vector<Range> ranges;
-    std::vector<Mirror> mirrors;
-    unsigned written = 0;
+    Declare(emulator, text, size);
+    if (ram == nullptr)
+      return 0;
+    struct Write { size_t offset; std::vector<uint8_t> data; };
+    std::vector<Write> writes;
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line))
     {
       std::istringstream in(line);
       std::string command, bytes;
-      size_t offset = 0, length = 0;
-      in >> command >> std::hex >> offset;
-      if (command == "watch" && in >> length && length > 0 && offset < size && length <= size - offset)
-        ranges.push_back({ offset, length });
-      else if (command == "mirror" && offset % 4 == 0)
+      size_t offset = 0;
+      in >> command;
+      if (command != "write")
+        continue;
+      if (!(in >> std::hex >> offset >> bytes) || bytes.size() % 2 != 0 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       {
-        uint32_t address = 0;
-        std::string form;
-        if (in >> length >> address >> form && offset < size && length <= size - offset && (form == "raw" || form == "low" || form == "swap"))
-          mirrors.push_back({ offset, length, address, form });
+        Refuse(Text("write %zx, not understood: nothing of this answer is written", offset));
+        return 0;
       }
-      else if (command == "write" && in >> bytes && ram != nullptr && offset < size && bytes.size() / 2 <= size - offset)
+      // (all or nothing: a table without its checksum would be lost)
+      if (!Writable(offset, bytes.size() / 2))
       {
-        if (bytes.size() % 2 != 0 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-          continue;
-        std::vector<uint8_t> data;
-        for (size_t i = 0; i < bytes.size() / 2; i++)
-          data.push_back(uint8_t(std::stoul(bytes.substr(i * 2, 2), nullptr, 16)));
-        if (snapshot == nullptr)
-          std::copy(data.begin(), data.end(), ram + offset);
-        else if (std::equal(data.begin(), data.end(), ram + offset) || !std::equal(ram + offset, ram + offset + data.size(), snapshot->begin() + offset))
-          continue;
-        else
-          WriteLive(emulator, ram, offset, data);
-        written += unsigned(data.size());
+        Refuse(Text("write %zx, %zx bytes, not in a declared range: nothing of this answer is written", offset, bytes.size() / 2));
+        return 0;
       }
+      Write w = { offset, {} };
+      for (size_t i = 0; i < bytes.size() / 2; i++)
+        w.data.push_back(uint8_t(std::stoul(bytes.substr(i * 2, 2), nullptr, 16)));
+      writes.push_back(std::move(w));
     }
-    if (!ranges.empty())
+    unsigned written = 0;
+    for (const Write &w : writes)
     {
-      s_ranges = ranges;
-      s_mirrors = mirrors;
+      const std::vector<uint8_t> &data = w.data;
+      uint8_t *at = ram + w.offset;
+      if (snapshot == nullptr)
+        std::copy(data.begin(), data.end(), at);
+      else if (std::equal(data.begin(), data.end(), at) || !std::equal(at, at + data.size(), snapshot->begin() + w.offset))
+        continue;
+      else
+        WriteLive(emulator, ram, w.offset, data);
+      written += unsigned(data.size());
     }
     return written;
   }
@@ -346,12 +457,15 @@ namespace ScoreSync
     Answer answer = Post("start", ram, timeoutMs);
     if (answer.status == 404)
     {
-      InfoLog("Scores: the server keeps none for this game.");
+      None();
       return;
     }
     s_enabled = true;
     s_ranges.clear();
+    s_writable.clear();
+    s_refused.clear();
     s_mirrors.clear();
+    s_none = false;
     s_sent.clear();
     s_version.clear();
     s_frames = s_hold = 0;
@@ -382,6 +496,11 @@ namespace ScoreSync
     if (!s_done)
       return;
     s_done = false;
+    if (s_answer.status == 404)
+    {
+      None();
+      return;
+    }
     if (s_answer.status != 200)
     {
       s_retryAt = Clock::now() + RETRY;
@@ -440,7 +559,7 @@ namespace ScoreSync
 
   void Frame(IEmulator *emulator)
   {
-    if (!s_enabled)
+    if (!s_enabled || s_none)
       return;
     TakeAnswer(emulator);
     if (s_hold > 0)
@@ -455,7 +574,7 @@ namespace ScoreSync
     if (!still)
       s_hold = HOLD_FRAMES;
     std::lock_guard<std::mutex> lock(s_mutex);
-    if (s_busy || s_done || Clock::now() < s_retryAt)
+    if (s_none || s_busy || s_done || Clock::now() < s_retryAt)
       return;
     // (no table known yet: the server did not answer at the start, it is asked again)
     if (s_ranges.empty() || (still && tables != s_sent))
@@ -479,7 +598,15 @@ namespace ScoreSync
     }
     s_wake.notify_one();
     s_thread.join();
-    TakeAnswer(emulator);
+    s_enabled = false;
+    // An answer that came meanwhile: new scores were sent, or there is nothing to send. Its bytes are not written, the
+    // NVRAM is saved: they come back at the next start
+    if (s_done && s_answer.status == 404)
+      None();
+    else if (s_done && s_answer.status == 200 && s_job == Job::Play && !s_ranges.empty())
+      s_sent = s_sending;
+    if (s_none)
+      return;
     std::vector<uint8_t> ram = BackupRAM(emulator);
     if (s_ranges.empty() || Tables(ram) != s_sent)
     {
@@ -489,6 +616,5 @@ namespace ScoreSync
       else
         ErrorLog("Scores: not sent (%d), they stay in the NVRAM for the next start.", answer.status);
     }
-    s_enabled = false;
   }
 }

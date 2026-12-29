@@ -2311,10 +2311,10 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
   }
 #endif // SUPERMODEL_DEBUGGER
 
-  ScoreSync::Stop(Emu);
-
-  // Save NVRAM
+  // Save NVRAM, before the score server, which may not answer, is waited for
   SaveNVRAM(Emu);
+
+  ScoreSync::Stop(Emu);
 
   Telemetry::Service().Shutdown();
 

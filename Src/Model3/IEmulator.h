@@ -128,6 +128,17 @@ public:
     *size = 0;
     return nullptr;
   }
+
+  /*
+   * InMainRAM(address, length):
+   *
+   * Whether that whole range of the main CPU's address space is its working
+   * RAM: neither a ROM nor a device, where a read alone can have an effect.
+   */
+  virtual bool InMainRAM(uint32_t address, size_t length) const
+  {
+    return false;
+  }
   
   /*
    * RunFrame(void):
