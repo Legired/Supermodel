@@ -3302,7 +3302,8 @@ static void Help(void)
   puts("  -net-auto               Automatic link: the machines started with the game on\n"
        "                          the local network find each other (the first started\n"
        "                          is 1, the others join it during -net-auto-wait; those\n"
-       "                          started later make another ring); the\n"
+       "                          started later make another ring, one that comes back\n"
+       "                          takes its place again); the\n"
        "                          NVRAM of machine k of n is <game>-link<k>-<n>.nv,\n"
        "                          else <game>-link<k>.nv");
   printf("  -net-auto-wait=<ms>     How long the first machine waits for the others\n"
@@ -4285,11 +4286,15 @@ int main(int argc, char **argv)
   // Fire up Supermodel
   exitCode = Supermodel(game, &rom_set, Emu, Inputs, emuOutputs);
 #endif // SUPERMODEL_DEBUGGER
+  // The other machines of the ring still send to this one: nothing is received any more once the net board, which
+  // knows their messages, is gone
+  if (netServer)
+    netServer->Stop();
   delete Emu;
 
 Exit:
-  NetAutoStop();
   netServer.reset();
+  NetAutoStop();
   delete Inputs;
   delete Outputs;
   delete s_crosshair;

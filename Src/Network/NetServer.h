@@ -104,6 +104,16 @@ public:
   bool Start(void);
 
   /*
+   * Stop(void):
+   *
+   * Closes all connections and stops the server thread: no handler is called
+   * after it returns. The server cannot start again. The destructor does so
+   * too; before it, Stop() lets the owner of the handlers be deleted while
+   * other machines still send.
+   */
+  void Stop(void);
+
+  /*
    * RegisterHandler(id, handler):
    *
    * Registers a handler for messages with an ID. More than one handler can

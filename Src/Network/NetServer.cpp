@@ -376,7 +376,7 @@ CNetServer::CNetServer(uint16_t port, const std::string &helloText)
 {
 }
 
-CNetServer::~CNetServer(void)
+void CNetServer::Stop(void)
 {
   m_running = false;
   if (m_thread.joinable())
@@ -394,7 +394,11 @@ CNetServer::~CNetServer(void)
     m_connections.pop_back();
     RemoveConnection(connection);
   }
+}
 
+CNetServer::~CNetServer(void)
+{
+  Stop();
   if (m_socketSet)
     SDLNet_FreeSocketSet(static_cast<SDLNet_SocketSet>(m_socketSet));
   if (m_listenSocket)

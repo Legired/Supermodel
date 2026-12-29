@@ -28,11 +28,16 @@
  * Each machine says on its network (a UDP broadcast) that it runs the game.
  * The first one started opens a session of NetAutoWait milliseconds; the
  * machines started during that time join it. When it ends, each one has a
- * number (1 for the first started, then 2, 3...) and the machines make the
+ * number (1 for the first started, then 2, 3...; those started within the
+ * same two seconds or so, in the order of their addresses) and the machines make the
  * net board ring in the order of their numbers: each sends to the next one,
  * the last to the first (or each to the one before it, see lastFirst). The
  * machines started after the session ended open another one, and make another
  * ring. A machine that finds no other one runs alone.
+ *
+ * A machine that left a ring which still runs and is started again takes its
+ * place in it again, at once. The place is an address and a port, since the
+ * machine before it sends there: a machine with another address cannot take it.
  *
  * Machine k listens on PortIn + k - 1, so several machines can also run on
  * one computer (a test).

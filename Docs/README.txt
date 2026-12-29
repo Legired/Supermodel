@@ -376,8 +376,17 @@ automatic link (NetAuto), from the next start.
 With '-net-auto' (NetAuto = 1; Windows), the machines that start the same game on
 one local network find each other, without addresses or ports to set.  The first
 one waits '-net-auto-wait' milliseconds for the others.  Machines started later
-make another ring.  Machine 2 of 3 keeps its own NVRAM (the test menu's link
-settings) in <game>-link2-3.nv if that file exists, else in <game>-link2.nv.
+make another ring.  A machine that leaves a running ring and is started again,
+with the same address, takes its place in it again.
+
+The first machine started is number 1, except when several start within about two
+seconds: they are numbered in the order of their addresses.  Machine 2 of 3 keeps
+its own NVRAM (the test menu's link settings) in <game>-link2-3.nv if that file
+exists, else in <game>-link2.nv.  A machine that finds no other one starts alone
+with <game>.nv.  In a game whose test menu has a link setting, such as Daytona
+USA, a machine set as a slave stays in its network check when it is alone, so on
+every machine set <game>.nv for a single machine, <game>-link1.nv as the master
+and <game>-link2.nv and the next ones as slaves.
 
 By default, Supermodel limits the frame rate to 60 frames per second.  This has
 no impact on performance except when the frame rate exceeds 60 FPS on fast

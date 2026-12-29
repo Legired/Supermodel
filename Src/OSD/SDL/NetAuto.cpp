@@ -24,19 +24,26 @@
  *
  * See NetAuto.h. The message, a UDP broadcast on NetAutoPort:
  *
- *    SMLINK1 <game> <tag> <number> <state> <value> <port>
+ *    SMLINK1 <game> <tag> <number> <state> <value> <port> [<address>:<port> ...]
  *
  *    tag      random, one per machine
  *    number   1.., 0 while the machine chooses
  *    state    0 choosing, 1 in the session (value: milliseconds left before
  *             it ends), 2 running (value: bit k-1 set for each machine k of
- *             its ring)
+ *             its ring), 3 leaving
  *    port     the machine's net board port
+ *    then, when it runs, each machine of its ring in the order of the numbers:
+ *             address (8 hexadecimal digits, 192.168.1.2 is c0a80102) and port
  *
  * Numbers: the smallest that no machine of the session has, the machines
  * choosing at the same time taking the free numbers in the order of their
  * addresses (then tags). The session ends at the earliest end any machine
  * says, so all of them end it at the same time.
+ *
+ * A machine that starts hears the rings that run. A place of a ring that has its
+ * own address, and that no machine says it has any more, is the one it left: it
+ * takes it again. A machine that runs answers at once to one that is choosing,
+ * so that a lost message does not hide its ring.
  */
 
 #ifdef SUPERMODEL_WIN32
@@ -56,9 +63,11 @@
 #ifdef SUPERMODEL_WIN32
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -70,7 +79,16 @@ namespace
   constexpr int MAX_MACHINES = 8;
   constexpr DWORD LISTEN_MS = 1500;     // heard before choosing
   constexpr DWORD ALIVE_MS = 3500;      // a machine not heard for longer is gone
+  constexpr size_t MESSAGE_SIZE = 320;  // the longest, with a ring of 8
   constexpr int   JOIN_MS = 1500;       // a session that ends sooner is not joined: the others would not all hear it
+
+  struct Place
+  {
+    ULONG    ip = 0;      // 0: no machine
+    unsigned port = 0;
+  };
+
+  using Ring = std::array<Place, MAX_MACHINES + 1>;   // by number, 1..
 
   struct Peer
   {
@@ -82,6 +100,7 @@ namespace
     unsigned port;
     DWORD    seen;
     bool     session;     // heard during a session that this machine can be in (else: it runs, in another ring)
+    Ring     ring;        // state 2
   };
 
   std::vector<Peer> s_peers;
@@ -155,15 +174,31 @@ namespace
     return best > 0;
   }
 
-  void Say(int number, int state, unsigned value, unsigned port)
+  unsigned Mask(const Ring &ring)
   {
-    char msg[160];
-    int n = snprintf(msg, sizeof msg, "SMLINK1 %s %u %d %d %u %u", s_game.c_str(), s_tag, number, state, value, port);
+    unsigned mask = 0;
+    for (int k = 1; k <= MAX_MACHINES; k++)
+      mask |= ring[k].ip ? 1u << (k - 1) : 0;
+    return mask;
+  }
+
+  void Say(int number, int state, unsigned value, unsigned port, const Ring *ring = nullptr)
+  {
+    char msg[MESSAGE_SIZE];
+    int n = snprintf(msg, sizeof msg, "SMLINK1 %.63s %u %d %d %u %u", s_game.c_str(), s_tag, number, state, value, port);
+    for (int k = 1; ring && k <= MAX_MACHINES; k++)
+      if ((*ring)[k].ip)
+        n += snprintf(msg + n, sizeof msg - n, " %08lx:%u", ntohl((*ring)[k].ip), (*ring)[k].port);
     sockaddr_in to = {};
     to.sin_family = AF_INET;
     to.sin_port = htons(u_short(s_udpPort));
     to.sin_addr.s_addr = s_mine | ~s_mask;
     sendto(s_socket, msg, n, 0, reinterpret_cast<const sockaddr *>(&to), sizeof to);
+  }
+
+  bool Alive(const Peer &p)
+  {
+    return GetTickCount() - p.seen < ALIVE_MS;
   }
 
   // What another machine said within ms: its index, -1 nothing
@@ -173,9 +208,12 @@ namespace
     FD_ZERO(&set);
     FD_SET(s_socket, &set);
     timeval tv = { ms / 1000, ms % 1000 * 1000 };
-    if (select(0, &set, nullptr, nullptr, &tv) <= 0)
+    const int ready = select(0, &set, nullptr, nullptr, &tv);
+    if (ready < 0)
+      Sleep(ms);
+    if (ready <= 0)
       return -1;
-    char msg[200], game[64];
+    char msg[MESSAGE_SIZE], game[64];
     sockaddr_in from = {};
     int len = sizeof from;
     int n = recvfrom(s_socket, msg, sizeof msg - 1, 0, reinterpret_cast<sockaddr *>(&from), &len);
@@ -183,12 +221,36 @@ namespace
       return -1;
     msg[n] = 0;
     Peer p = {};
-    if (sscanf_s(msg, "SMLINK1 %63s %u %d %d %u %u", game, unsigned(sizeof game), &p.tag, &p.number, &p.state, &p.value, &p.port) != 6 ||
+    int read = 0;
+    if (sscanf_s(msg, "SMLINK1 %63s %u %d %d %u %u%n", game, unsigned(sizeof game), &p.tag, &p.number, &p.state, &p.value, &p.port, &read) != 6 ||
         _stricmp(game, s_game.c_str()) || p.tag == s_tag || (from.sin_addr.s_addr & s_mask) != (s_mine & s_mask))
       return -1;
     p.ip = from.sin_addr.s_addr;
     p.seen = GetTickCount();
     p.session = p.state == 1;
+    if (p.state == 3)
+    {
+      s_peers.erase(std::remove_if(s_peers.begin(), s_peers.end(), [&p](const Peer &q) { return q.tag == p.tag; }), s_peers.end());
+      return -1;
+    }
+    if (p.state == 2)
+    {
+      std::istringstream places(msg + read);
+      for (int k = 1; k <= MAX_MACHINES; k++)
+      {
+        unsigned long ip = 0;
+        unsigned port = 0;
+        char colon = 0;
+        if (!(p.value >> (k - 1) & 1))
+          continue;
+        if (!(places >> std::hex >> ip >> colon >> std::dec >> port) || colon != ':' || !ip || !port || port > 65535)
+        {
+          p.ring = {};
+          break;
+        }
+        p.ring[k] = { htonl(ip), port };
+      }
+    }
     for (size_t i = 0; i < s_peers.size(); i++)
       if (s_peers[i].tag == p.tag)
       {
@@ -196,15 +258,12 @@ namespace
         s_peers[i] = p;
         return int(i);
       }
+    if (s_peers.size() >= 32)   // (those gone for long make room)
+      s_peers.erase(std::remove_if(s_peers.begin(), s_peers.end(), [](const Peer &q) { return !Alive(q); }), s_peers.end());
     if (s_peers.size() >= 32)
       return -1;
     s_peers.push_back(p);
     return int(s_peers.size() - 1);
-  }
-
-  bool Alive(const Peer &p)
-  {
-    return GetTickCount() - p.seen < ALIVE_MS;
   }
 
   // In this machine's session, or in the ring made at its end
@@ -244,11 +303,83 @@ namespace
     return 0;
   }
 
+  // This machine's place in a ring that runs without it: its number, and the
+  // ring. 0: none. Several machines of one computer that choose at the same
+  // time take the free places in the order of their tags
+  int FormerPlace(Ring &ring)
+  {
+    int rank = 0;
+    for (const Peer &p : s_peers)
+      if (Alive(p) && p.state == 0 && p.ip == s_mine && p.tag < s_tag)
+        rank++;
+    std::vector<unsigned> seen;   // ports (several machines say the same ring)
+    for (const Peer &p : s_peers)
+      for (int k = 1; Alive(p) && p.state == 2 && k <= MAX_MACHINES; k++)
+      {
+        const Place &place = p.ring[k];
+        if (place.ip != s_mine || std::find(seen.begin(), seen.end(), place.port) != seen.end())
+          continue;
+        if (std::any_of(s_peers.begin(), s_peers.end(), [&place](const Peer &q) { return Alive(q) && q.state >= 1 && q.ip == s_mine && q.port == place.port; }))
+          continue;
+        seen.push_back(place.port);
+        if (rank-- == 0)
+        {
+          ring = p.ring;
+          return k;
+        }
+      }
+    return 0;
+  }
+
   void Close()
   {
     if (s_socket != INVALID_SOCKET)
       closesocket(s_socket);
     s_socket = INVALID_SOCKET;
+  }
+
+  // The ring is made: this machine's place and the next one, and the thread that says it runs
+  NetAutoResult Run(int number, const Ring &ring, bool lastFirst)
+  {
+    std::vector<int> numbers;
+    for (int k = 1; k <= MAX_MACHINES; k++)
+      if (ring[k].ip)
+        numbers.push_back(k);
+    size_t at = std::find(numbers.begin(), numbers.end(), number) - numbers.begin();
+    const Place &next = ring[numbers[(at + (lastFirst ? numbers.size() - 1 : 1)) % numbers.size()]];
+
+    NetAutoResult r;
+    r.linked = true;
+    r.number = int(at) + 1;     // no gap: a number can be missing (a machine gone, a port taken), and the games need a 1
+    r.count = int(numbers.size());
+    r.portIn = ring[number].port;
+    r.nextAddress = next.ip == s_mine ? "127.0.0.1" : IPText(next.ip);
+    r.nextPort = next.port;
+    std::string list;
+    for (int k : numbers)
+      list += Util::Format() << (list.empty() ? "" : ", ") << k << " " << IPText(ring[k].ip) << ":" << ring[k].port;
+    InfoLog("Automatic link: this machine is %d of %d (%s), the ring: %s; next %s:%u.", r.number, r.count, IPText(s_mine).c_str(), list.c_str(),
+            r.nextAddress.c_str(), r.nextPort);
+
+    // Running: said every second, and at once to a machine that is choosing
+    s_quit = false;
+    s_beacon = std::thread([number, ring]() {
+      DWORD said = GetTickCount() - 1000;
+      while (!s_quit)
+      {
+        const DWORD since = GetTickCount() - said;
+        int i = -1;
+        if (since < 1000)
+          i = Hear(50);
+        if (since >= 1000 || (since >= 200 && i >= 0 && s_peers[i].state == 0))
+        {
+          Say(number, 2, Mask(ring), ring[number].port, &ring);
+          said = GetTickCount();
+        }
+      }
+      Say(number, 3, 0, ring[number].port);
+    });
+    return r;
   }
 }
 
@@ -314,6 +445,14 @@ NetAutoResult NetAutoFind(const std::string &game, unsigned basePort, unsigned u
       }
     }
   }
+  // One of them runs without this machine, which left it: its place again
+  Ring ring;
+  if (int former = FormerPlace(ring))
+  {
+    InfoLog("Automatic link: this machine takes its place again in the ring that runs %s.", game.c_str());
+    return Run(former, ring, lastFirst);
+  }
+
   // The machines that run already have their ring. This one opens a session of
   // its own, or joins the one that is open: those started later make another ring
   int running = 0;
@@ -407,29 +546,21 @@ NetAutoResult NetAutoFind(const std::string &game, unsigned basePort, unsigned u
   }
 
   // The ring: this machine and the session's others, in the order of their numbers
-  ULONG ipOf[MAX_MACHINES + 1] = {};
-  unsigned portOf[MAX_MACHINES + 1] = {};
-  ipOf[number] = s_mine;
-  portOf[number] = basePort + number - 1;
+  ring = {};
+  ring[number] = { s_mine, basePort + number - 1 };
   auto add = [&](const Peer &p) {
     if (InSession(p) && p.number != number)
-    {
-      ipOf[p.number] = p.ip;
-      portOf[p.number] = p.port ? p.port : basePort + p.number - 1;
-    }
+      ring[p.number] = { p.ip, p.port ? p.port : basePort + p.number - 1 };
   };
   for (const Peer &p : s_peers)
     add(p);
   // The machines that ended the session at the same time say who they found:
   // one this machine missed is added
-  unsigned ring = 0;
-  for (int k = 1; k <= MAX_MACHINES; k++)
-    ring |= ipOf[k] ? 1u << (k - 1) : 0;
   for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < 700;)
   {
     if (GetTickCount() - said >= 150)
     {
-      Say(number, 2, ring, basePort + number - 1);
+      Say(number, 2, Mask(ring), basePort + number - 1, &ring);
       said = GetTickCount();
     }
     int i = Hear(50);
@@ -437,52 +568,20 @@ NetAutoResult NetAutoFind(const std::string &game, unsigned basePort, unsigned u
     {
       add(s_peers[i]);
       for (int k = 1; k <= MAX_MACHINES; k++)
-        if ((s_peers[i].value >> (k - 1) & 1) && !ipOf[k])
+        if ((s_peers[i].value >> (k - 1) & 1) && !ring[k].ip)
           for (const Peer &p : s_peers)
             if (p.number == k)
               add(p);
-      for (int k = 1; k <= MAX_MACHINES; k++)
-        ring |= ipOf[k] ? 1u << (k - 1) : 0;
     }
   }
 
-  std::vector<int> numbers;
-  for (int k = 1; k <= MAX_MACHINES; k++)
-    if (ipOf[k])
-      numbers.push_back(k);
-  if (numbers.size() < 2)
+  if (Mask(ring) == 1u << (number - 1))
   {
     InfoLog("Automatic link: no other machine found, this one runs alone.");
     Close();
     return alone;
   }
-  size_t at = std::find(numbers.begin(), numbers.end(), number) - numbers.begin();
-  int next = numbers[(at + (lastFirst ? numbers.size() - 1 : 1)) % numbers.size()];
-
-  NetAutoResult r;
-  r.linked = true;
-  r.number = int(at) + 1;     // no gap: a number can be missing (a machine gone, a port taken), and the games need a 1
-  r.count = int(numbers.size());
-  r.portIn = basePort + number - 1;
-  r.nextAddress = ipOf[next] == s_mine ? "127.0.0.1" : IPText(ipOf[next]);
-  r.nextPort = portOf[next];
-  std::string list;
-  for (int k : numbers)
-    list += Util::Format() << (list.empty() ? "" : ", ") << k << " " << IPText(ipOf[k]) << ":" << portOf[k];
-  InfoLog("Automatic link: this machine is %d of %d (%s), the ring: %s; next %s:%u.", r.number, r.count, IPText(s_mine).c_str(), list.c_str(),
-          r.nextAddress.c_str(), r.nextPort);
-
-  // Running: said every second, so a machine started later leaves this ring alone
-  s_quit = false;
-  s_beacon = std::thread([number, ring, basePort]() {
-    while (!s_quit)
-    {
-      Say(number, 2, ring, basePort + number - 1);
-      for (int i = 0; i < 10 && !s_quit; i++)
-        Sleep(100);
-    }
-  });
-  return r;
+  return Run(number, ring, lastFirst);
 }
 
 void NetAutoStop()
