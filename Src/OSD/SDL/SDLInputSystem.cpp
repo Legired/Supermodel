@@ -194,6 +194,16 @@ CSDLInputSystem::~CSDLInputSystem()
   CloseJoysticks();
 }
 
+// vJoy can refuse a new effect that comes right behind other reports, and
+// Windows' pid.dll then crashes: a pause before each lets it take the others
+static int NewHapticEffect(SDL_Haptic *haptic, SDL_HapticEffect &effect)
+{
+#ifdef _WIN32
+  SDL_Delay(50);
+#endif
+  return SDL_HapticNewEffect(haptic, &effect);
+}
+
 void CSDLInputSystem::OpenJoysticks()
 {
   // Open all available joysticks
@@ -328,7 +338,7 @@ void CSDLInputSystem::OpenJoysticks()
         eff.constant.length = 30;
         eff.constant.delay = 0;
         eff.constant.level = 0;
-        hapticDatas.effectConstantForceID = SDL_HapticNewEffect(hapticDatas.SDLhaptic, &eff);;
+        hapticDatas.effectConstantForceID = NewHapticEffect(hapticDatas.SDLhaptic, eff);
         if (hapticDatas.effectConstantForceID < 0)
           ErrorLog("Unable to create constant force effect for joystick %s (joy id=%d). Constant force will not be applied.", joyDetails.name, joyNum + 1);
       }
@@ -343,7 +353,7 @@ void CSDLInputSystem::OpenJoysticks()
         eff.constant.delay = 0;
         eff.periodic.period = 50;
         eff.periodic.magnitude = 0;
-        hapticDatas.effectVibrationID = SDL_HapticNewEffect(hapticDatas.SDLhaptic, &eff);
+        hapticDatas.effectVibrationID = NewHapticEffect(hapticDatas.SDLhaptic, eff);
         if (hapticDatas.effectVibrationID < 0)
           ErrorLog("Unable to create vibration effect for joystick %s (joy id=%d). Vibration will not be applied.", joyDetails.name, joyNum + 1);
       }
@@ -360,7 +370,7 @@ void CSDLInputSystem::OpenJoysticks()
         eff.condition.right_sat[0] = 0xFFFF;
         eff.condition.left_coeff[0] = 0;
         eff.condition.right_coeff[0] = 0;
-        hapticDatas.effectSpringForceID = SDL_HapticNewEffect(hapticDatas.SDLhaptic, &eff);
+        hapticDatas.effectSpringForceID = NewHapticEffect(hapticDatas.SDLhaptic, eff);
         if (hapticDatas.effectSpringForceID < 0)
           ErrorLog("Unable to create spring force effect for joystick %s (joy id=%d). Spring force will not be applied.", joyDetails.name, joyNum + 1);
       }
@@ -377,7 +387,7 @@ void CSDLInputSystem::OpenJoysticks()
         eff.condition.right_sat[0] = 0xFFFF;
         eff.condition.left_coeff[0] = 0;
         eff.condition.right_coeff[0] = 0;
-        hapticDatas.effectFrictionForceID = SDL_HapticNewEffect(hapticDatas.SDLhaptic, &eff);
+        hapticDatas.effectFrictionForceID = NewHapticEffect(hapticDatas.SDLhaptic, eff);
         if (hapticDatas.effectFrictionForceID < 0)
           ErrorLog("Unable to create friction force effect for joystick %s (joy id=%d). Friction force will not be applied.", joyDetails.name, joyNum + 1);
       }
@@ -394,7 +404,7 @@ void CSDLInputSystem::OpenJoysticks()
         eff.condition.right_sat[0] = 0xFFFF;
         eff.condition.left_coeff[0] = 0;
         eff.condition.right_coeff[0] = 0;
-        hapticDatas.effectDamperID = SDL_HapticNewEffect(hapticDatas.SDLhaptic, &eff);
+        hapticDatas.effectDamperID = NewHapticEffect(hapticDatas.SDLhaptic, eff);
         if (hapticDatas.effectDamperID < 0)
           ErrorLog("Unable to create damper effect for joystick %s (joy id=%d). Damping will not be applied.", joyDetails.name, joyNum + 1);
       }

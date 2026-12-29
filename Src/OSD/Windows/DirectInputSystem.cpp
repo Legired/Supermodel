@@ -1398,11 +1398,58 @@ void CDirectInputSystem::PollJoysticks()
 // acquired)
 static const ULONGLONG EFFECTS_HOLD_TIME = 100;
 
+// While they are held, the effects are made on the device one at a time, with
+// this pause (ms) before each, and nothing else sent to it meanwhile. vJoy can
+// refuse a new effect that comes right behind other reports, and Windows'
+// pid.dll then crashes: it frees an effect block that it never got. An effect
+// made at its first use, during a race, was exposed to that; so were all of
+// them after each acquisition, which clears the device
+static const ULONGLONG EFFECTS_PREPARE_TIME = 50;
+
+// The most used first, for a device that holds few effects
+static const struct { EForceFeedback id; const char *setting; } s_effectOrder[NUM_FF_EFFECTS] =
+{
+	{ FFConstantForce, "DirectInputConstForceLeftMax" },
+	{ FFSelfCenter,    "DirectInputSelfCenterMax" },
+	{ FFVibrate,       "DirectInputVibrateMax" },
+	{ FFDamper,        "DirectInputDamperMax" },
+	{ FFFriction,      "DirectInputFrictionMax" }
+};
+
 void CDirectInputSystem::HoldJoystickEffects(DIJoyInfo &info)
 {
 	std::lock_guard<std::mutex> lock(m_ffMutex);
 	memset(info.dInputEffectPlaying, 0, sizeof(info.dInputEffectPlaying));
 	info.dInputEffectsResumeAt = GetTickCount64() + EFFECTS_HOLD_TIME;
+	info.dInputNextEffect = 0;
+}
+
+// Makes the next effect on the device, not started. False when all are there
+bool CDirectInputSystem::PrepareNextJoystickEffect(DIJoyInfo &info)
+{
+	while (info.dInputNextEffect < NUM_JOY_AXES * NUM_FF_EFFECTS)
+	{
+		int axisNum = info.dInputNextEffect / NUM_FF_EFFECTS;
+		const auto &effect = s_effectOrder[info.dInputNextEffect % NUM_FF_EFFECTS];
+		info.dInputNextEffect++;
+
+		// Effects turned off by their setting are never sent
+		bool enabled = m_config[effect.setting].ValueAs<unsigned>() != 0 ||
+			(effect.id == FFConstantForce && m_config["DirectInputConstForceRightMax"].ValueAs<unsigned>() != 0);
+		if (!info.dInputAxisUsed[axisNum] || !enabled)
+			continue;
+
+		HRESULT hr;
+		LPDIRECTINPUTEFFECT *pEffect = &info.dInputEffects[axisNum][effect.id];
+		if (*pEffect == NULL)
+			hr = CreateJoystickEffect(m_di8Joysticks[info.dInputNum], axisNum, ForceFeedbackCmd{ effect.id, 0.0f }, pEffect);
+		else
+			hr = (*pEffect)->Download();
+		if (FAILED(hr))
+			InfoLog("Force feedback: effect %d not available on axis %d (error %08X).", (int)effect.id, axisNum, (unsigned)hr);
+		return true;
+	}
+	return false;
 }
 
 void CDirectInputSystem::ResumeJoystickEffects(DIJoyInfo &info)
@@ -1410,13 +1457,19 @@ void CDirectInputSystem::ResumeJoystickEffects(DIJoyInfo &info)
 	std::lock_guard<std::mutex> lock(m_ffMutex);
 	if (info.dInputEffectsResumeAt == 0 || GetTickCount64() < info.dInputEffectsResumeAt)
 		return;
+	if (PrepareNextJoystickEffect(info))
+	{
+		info.dInputEffectsResumeAt = GetTickCount64() + EFFECTS_PREPARE_TIME;
+		return;
+	}
 	info.dInputEffectsResumeAt = 0;
 	for (int axisNum = 0; axisNum < NUM_JOY_AXES; axisNum++)
 	{
 		for (int effNum = 0; effNum < NUM_FF_EFFECTS; effNum++)
 		{
 			const ForceFeedbackCmd &ffCmd = info.dInputEffectCmds[axisNum][effNum];
-			if (ffCmd.force != 0.0f)
+			// One that is playing may have been set to 0 while held
+			if (ffCmd.force != 0.0f || info.dInputEffectPlaying[axisNum][effNum])
 				SendJoystickEffect(info, axisNum, ffCmd);
 		}
 	}
@@ -1818,7 +1871,7 @@ bool CDirectInputSystem::SendJoystickEffect(DIJoyInfo &info, int axisNum, ForceF
 	LPDIRECTINPUTDEVICE8 joystick = m_di8Joysticks[info.dInputNum];
 	HRESULT hr;
 
-	// Create effect for given axis if has not already been created
+	// Create effect for given axis if has not already been created (normally done by PrepareNextJoystickEffect)
 	int effNum = (int)ffCmd.id;
 	LPDIRECTINPUTEFFECT *pEffect = &info.dInputEffects[axisNum][effNum];
 	if ((*pEffect) == NULL)
@@ -2074,6 +2127,17 @@ bool CDirectInputSystem::ProcessForceFeedbackCmd(int joyNum, int axisNum, ForceF
 		if (effNum < 0 || effNum >= NUM_FF_EFFECTS)
 			return false;
 		pInfo->dInputEffectCmds[axisNum][effNum] = ffCmd;
+		if (!pInfo->dInputAxisUsed[axisNum])
+		{
+			// The axis's first command: all its effects are made ready now, rather than each at its first use
+			pInfo->dInputAxisUsed[axisNum] = true;
+			if (m_activated)
+			{
+				int first = axisNum * NUM_FF_EFFECTS;
+				pInfo->dInputNextEffect = pInfo->dInputEffectsResumeAt != 0 ? std::min<int>(pInfo->dInputNextEffect, first) : first;
+				pInfo->dInputEffectsResumeAt = std::max<ULONGLONG>(pInfo->dInputEffectsResumeAt, GetTickCount64() + EFFECTS_PREPARE_TIME);
+			}
+		}
 		if (!m_activated || pInfo->dInputEffectsResumeAt != 0)
 			return true;
 		return SendJoystickEffect(*pInfo, axisNum, ffCmd);

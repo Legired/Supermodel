@@ -88,6 +88,8 @@ struct DIJoyInfo
 	bool dInputEffectPlaying[NUM_JOY_AXES][NUM_FF_EFFECTS];       // Started, and not stopped since: an update leaves it playing
 	ForceFeedbackCmd dInputEffectCmds[NUM_JOY_AXES][NUM_FF_EFFECTS];  // The last command of each effect, to start it again (force 0: none)
 	ULONGLONG dInputEffectsResumeAt;                              // Acquired (again): effects held until this time (GetTickCount64), 0 when not held
+	bool dInputAxisUsed[NUM_JOY_AXES];                            // Has had a command: its effects are made ready together
+	int dInputNextEffect;                                         // While held: the next effect to make ready, axis * NUM_FF_EFFECTS + position in the order
 
 	// XInput details
 	bool isXInput;  // True if joystick is XInput controller
@@ -205,6 +207,8 @@ private:
 	void HoldJoystickEffects(DIJoyInfo &info);
 
 	void ResumeJoystickEffects(DIJoyInfo &info);
+
+	bool PrepareNextJoystickEffect(DIJoyInfo &info);
 
 	bool SendJoystickEffect(DIJoyInfo &info, int axisNum, ForceFeedbackCmd ffCmd);
 
